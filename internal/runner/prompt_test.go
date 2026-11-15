@@ -8,8 +8,8 @@ import (
 )
 
 // TestPreamblesByteIdenticalToReference pins both preambles byte for byte to
-// testdata/golden/{iter,plan}-preamble.golden, which hold the original
-// tool's verbatim §3.8.1/§3.8.2 text. The goldens have no trailing newline,
+// testdata/golden/{iter,plan}-preamble.golden, which hold the exact
+// text. The goldens have no trailing newline,
 // and neither may the constants. Change a preamble only on purpose: update
 // its golden in the same commit.
 func TestPreamblesByteIdenticalToReference(t *testing.T) {
@@ -128,5 +128,39 @@ in build/screens from the last verify, and say so if it is empty.` + tail
 	wantPlan := planPreamble + "\n\nThis repo has screenshots in build/screens; plan a step near the end that views them." + tail
 	if got := buildPrompt(sp, true); got != wantPlan {
 		t.Fatalf("planning prompt mismatch\ngot:  %q\nwant: %q", got, wantPlan)
+	}
+}
+
+func TestIterPreambleOneShotRule(t *testing.T) {
+	const old = `You are ONE iteration of an automated loop working through a design spec in a
+git clone. You have no memory of previous iterations and the next iteration will
+have no memory of you: everything that must survive goes on disk.
+
+Procedure, in order:
+1. Read PROGRESS.md first — the journal of what previous iterations did and learned.
+   Trust the git log over your instincts about what is already done.
+2. Pick exactly ONE unfinished item — the smallest independently-committable step.
+   Do that one thing and nothing else.
+3. Commit ONLY work you believe passes the verify command. Never delete, skip, or
+   weaken a test to make it pass; if a test is genuinely wrong, say so in
+   PROGRESS.md and leave it failing.
+4. Append to PROGRESS.md: what you did, whether you expect verify to pass, and any
+   gotcha the next iteration would waste time rediscovering.
+5. When EVERY acceptance criterion is met, run 'touch .spec-complete' and stop.
+6. If you are blocked on a decision only a human can make, write the question to
+   QUESTION.md and stop — do not guess.
+
+Hard limits (the loop enforces the rest):
+- Work only inside this directory. Do not edit the spec.
+- The runner reverts a red tree to the last green commit, so a broken commit costs
+  the whole iteration — verify before you commit.`
+	const bullet = `- This session is one-shot: nothing resumes it. Do not start background jobs
+  (e.g. a shell command with run_in_background), do not schedule wake-ups or
+  reminders, and never end your turn waiting for something to finish. Run every
+  check in the foreground. If the full verify command is too slow to run here,
+  run format, analysis and the tests your change touches, then commit; the
+  runner runs the full verify after you and reverts a red commit.`
+	if iterPreamble != old+"\n"+bullet {
+		t.Fatalf("iterPreamble is not the old preamble + newline + one-shot bullet\ngot: %q", iterPreamble)
 	}
 }

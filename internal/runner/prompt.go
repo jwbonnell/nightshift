@@ -10,9 +10,10 @@ import (
 	"github.com/jwbonnell/nightshift/internal/agent"
 )
 
-// iterPreamble and planPreamble are byte-identical to reference §3.8.1 /
-// §3.8.2. Neither has a trailing newline — do not reformat this file in a
-// way that would add or strip whitespace inside these literals.
+// iterPreamble and planPreamble are pinned byte for byte by the goldens in
+// testdata/golden, so a change here must update them in the same commit.
+// Neither has a trailing newline — do not reformat this file in a way that
+// would add or strip whitespace inside these literals.
 const iterPreamble = `You are ONE iteration of an automated loop working through a design spec in a
 git clone. You have no memory of previous iterations and the next iteration will
 have no memory of you: everything that must survive goes on disk.
@@ -34,7 +35,13 @@ Procedure, in order:
 Hard limits (the loop enforces the rest):
 - Work only inside this directory. Do not edit the spec.
 - The runner reverts a red tree to the last green commit, so a broken commit costs
-  the whole iteration — verify before you commit.`
+  the whole iteration — verify before you commit.
+- This session is one-shot: nothing resumes it. Do not start background jobs
+  (e.g. a shell command with run_in_background), do not schedule wake-ups or
+  reminders, and never end your turn waiting for something to finish. Run every
+  check in the foreground. If the full verify command is too slow to run here,
+  run format, analysis and the tests your change touches, then commit; the
+  runner runs the full verify after you and reverts a red commit.`
 
 const planPreamble = `You are the PLANNING iteration of an automated loop. Read the spec and the
 codebase, then write a concrete, ordered implementation plan into PROGRESS.md:
