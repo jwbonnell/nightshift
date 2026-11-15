@@ -39,6 +39,18 @@ func (r *run) fail(err error) Status {
 // appendProgress appends one dated line to PROGRESS.md, stamped with the
 // live wall clock at write time (D11.9) rather than the run's frozen
 // start time.
+// stopRequested reports whether `nightshift stop` left a marker for this
+// spec. It is consulted only at iteration boundaries, never mid-iteration.
+func (r *run) stopRequested() bool {
+	_, err := os.Lstat(stopRequestPath(r.opts.StateRoot, r.spec.Slug))
+	return err == nil
+}
+
+func (r *run) logStopRequest(msg string) {
+	r.logf("%s", msg)
+	r.appendProgress(msg)
+}
+
 func (r *run) appendProgress(line string) {
 	r.scaffoldAppend(r.progressPath(), fmt.Sprintf("\n- %s %s\n", r.opts.clockFn()().Format("2006-01-02 15:04"), line))
 }
@@ -276,6 +288,11 @@ func (r *run) loop() Status {
 		if r.interrupted() { // D8: checked before each iteration
 			return StatusInterrupted
 		}
+		if r.stopRequested() {
+			r.logStopRequest(fmt.Sprintf("stop requested — stopping before iteration %d", st.Iterations+1))
+			_ = r.saveState()
+			return StatusInterrupted
+		}
 		if !deadline.IsZero() && !clock().Before(deadline) {
 			r.logf("window closed before iteration")
 			return StatusWindowClosed
@@ -488,6 +505,10 @@ func (r *run) loop() Status {
 			if r.opts.PlanOnly && planSucceeded {
 				return StatusPlanned
 			}
+			if planSucceeded && r.stopRequested() {
+				r.logStopRequest("stop requested — stopping after planning")
+				return StatusInterrupted
+			}
 			continue
 		}
 
@@ -565,6 +586,11 @@ func (r *run) loop() Status {
 				}
 				if !gateBack {
 					roundDue := sp.Review && sp.ReviewRounds > 0 && !r.interrupted() && (deadline.IsZero() || clock().Before(deadline))
+					if roundDue && r.stopRequested() {
+						r.logStopRequest(fmt.Sprintf("stop requested — stopping before review round %d", st.ReviewRound+1))
+						_ = r.saveState()
+						return StatusInterrupted
+					}
 					if !roundDue || !r.reviewRound() {
 						_ = r.saveState()
 						return StatusComplete

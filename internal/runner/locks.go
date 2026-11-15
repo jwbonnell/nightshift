@@ -20,6 +20,15 @@ func specLockPath(stateRoot, slug string) string {
 	return filepath.Join(stateRoot, ".locks", "spec-"+slug+".lock")
 }
 
+// stopRequestPath is the marker `nightshift stop` writes ("after-iter" or
+// "now"); the runner only checks that it exists.
+func stopRequestPath(stateRoot, slug string) string {
+	return filepath.Join(stateRoot, slug, "stop-request")
+}
+
+// StopRequestPath is the exported form for the stop command.
+func StopRequestPath(stateRoot, slug string) string { return stopRequestPath(stateRoot, slug) }
+
 func slotLockPath(stateRoot string, n int) string {
 	return filepath.Join(stateRoot, ".locks", fmt.Sprintf("slot-%d.lock", n))
 }

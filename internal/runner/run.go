@@ -327,6 +327,10 @@ func regularFileExists(path string) bool {
 // sha (a best-effort host "fetch origin" happens first, outside any lock).
 func runLocked(opts Options, sp *Spec, limit int, capSrc string, specLock *lock.Lock) (Status, error) {
 	defer specLock.Release()
+	// Removed before the lock is released (defers run LIFO), so a waiting
+	// `stop` never sees a marker outlive the run it was meant for.
+	_ = os.Remove(stopRequestPath(opts.StateRoot, sp.Slug))
+	defer os.Remove(stopRequestPath(opts.StateRoot, sp.Slug))
 
 	if !opts.Fresh {
 		prev := loadPriorState(opts, sp.Slug)
