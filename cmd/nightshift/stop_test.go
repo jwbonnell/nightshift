@@ -188,17 +188,107 @@ func TestStopTimeoutAndForce(t *testing.T) {
 	pid = livePID(t)
 	e.hold("spec-foo", pid, "foo")
 	e.runJSON("foo", `{"iterations":1}`)
-	code, out, errs := runStop("foo", "--timeout", "1s", "--force")
-	if code != 1 {
-		// still held after SIGKILL in this fake, so reported as not stopped
-		t.Logf("code %d err %s", code, errs)
+	e.onSig = func(_ int, sig syscall.Signal) {
+		if sig == syscall.SIGKILL {
+			e.release("spec-foo")
+		}
 	}
+	code, out, errs := runStop("foo", "--timeout", "1s", "--force")
 	wantSigs := []sigRec{{pid, syscall.SIGTERM}, {pid, syscall.SIGTERM}, {pid, syscall.SIGKILL}}
 	if fmt.Sprint(e.sigs) != fmt.Sprint(wantSigs) {
 		t.Fatalf("sigs = %v", e.sigs)
 	}
-	if !strings.Contains(out, "nightshift: forced foo to quit; its state may be a step behind, and any leftover sandbox is removed on the next run\n") {
-		t.Fatalf("out = %q", out)
+	wantOut := "nightshift: forced foo to quit; its state may be a step behind, and any leftover sandbox is removed on the next run\n"
+	if code != 0 || out != wantOut || errs != "" {
+		t.Fatalf("code %d out %q err %q", code, out, errs)
+	}
+
+	// Lock never released: still running after SIGKILL.
+	e = newStopEnv(t)
+	pid = livePID(t)
+	e.hold("spec-foo", pid, "foo")
+	e.runJSON("foo", `{"iterations":1}`)
+	code, out, errs = runStop("foo", "--timeout", "1s", "--force")
+	wantErr := fmt.Sprintf("nightshift: foo (pid %d) is still running after SIGKILL\n", pid)
+	if code != 1 || errs != wantErr || strings.Contains(errs, "re-run with --force") || strings.Contains(out, "stopped foo") {
+		t.Fatalf("code %d out %q err %q", code, out, errs)
+	}
+}
+
+func TestStopForceSignalError(t *testing.T) {
+	e := newStopEnv(t)
+	pid := livePID(t)
+	e.hold("spec-foo", pid, "foo")
+	e.runJSON("foo", `{"iterations":1}`)
+	signalFn = func(p int, sig syscall.Signal) error {
+		if sig == syscall.SIGKILL {
+			return fmt.Errorf("boom")
+		}
+		return nil
+	}
+	code, out, errs := runStop("foo", "--timeout", "1s", "--force")
+	want := fmt.Sprintf("nightshift: foo: signal pid %d: boom\n", pid)
+	if code != 1 || errs != want || strings.Contains(out, "forced foo") {
+		t.Fatalf("code %d out %q err %q", code, out, errs)
+	}
+}
+
+func TestStopAllChecksLabel(t *testing.T) {
+	e := newStopEnv(t)
+	e.hold("spec-foo", livePID(t), "bar")
+	code, _, errs := runStop("--all")
+	want := "nightshift: foo: lock label \"bar\" doesn't match; not signalling it\n"
+	if code != 1 || errs != want || len(e.sigs) != 0 {
+		t.Fatalf("code %d err %q sigs %v", code, errs, e.sigs)
+	}
+}
+
+func TestStopSignalFailureRestoresMarker(t *testing.T) {
+	e := newStopEnv(t)
+	signalFn = func(int, syscall.Signal) error { return fmt.Errorf("nope") }
+	e.hold("spec-foo", livePID(t), "foo")
+	e.runJSON("foo", `{"iterations":1}`)
+	if code, _, _ := runStop("foo"); code != 1 || e.marker("foo") != "" {
+		t.Fatalf("code %d marker %q", code, e.marker("foo"))
+	}
+	mp := filepath.Join(e.root, "foo", "stop-request")
+	if _, err := os.Lstat(mp); err == nil {
+		t.Fatal("marker should be removed")
+	}
+	os.WriteFile(mp, []byte("after-iter\n"), 0o644)
+	if code, _, _ := runStop("foo"); code != 1 || e.marker("foo") != "after-iter" {
+		t.Fatalf("code %d marker %q", code, e.marker("foo"))
+	}
+}
+
+func TestStopKidAfterStopAll(t *testing.T) {
+	e := newStopEnv(t)
+	sched, kid := livePID(t), livePID(t)
+	e.hold("next-"+fmt.Sprint(sched), sched, "next")
+	e.hold("spec-kid", kid, "kid")
+	e.runJSON("kid", `{"iterations":1}`)
+	parentPID = func(pid int) int {
+		if pid == kid {
+			return sched
+		}
+		return 0
+	}
+	e.onSig = func(pid int, _ syscall.Signal) {
+		if pid == sched {
+			e.release("next-" + fmt.Sprint(sched))
+			os.WriteFile(filepath.Join(e.root, "kid", "stop-request"), []byte("now\n"), 0o600)
+		}
+	}
+	runStop("--all", "--timeout", "1s") // kid lingers; times out
+	stopSleep = func(time.Duration) { e.release("spec-kid") }
+	code, out, errs := runStop("kid")
+	for _, s := range e.sigs {
+		if s.pid == kid {
+			t.Fatalf("kid was signalled: %v", e.sigs)
+		}
+	}
+	if code != 0 || !strings.Contains(out, fmt.Sprintf("nightshift: kid is already stopping (pid %d); waiting\n", kid)) {
+		t.Fatalf("code %d out %q err %q", code, out, errs)
 	}
 }
 

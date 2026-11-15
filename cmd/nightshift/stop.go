@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
-	"strings"
 	"syscall"
 	"time"
 
@@ -34,6 +32,8 @@ type stopTarget struct {
 	noWait    bool // --after-iter: don't wait
 	already   bool // a stop was already in progress
 	forwarded bool
+	forced    bool // went through the --force path
+	forceFail bool // a force signal failed
 }
 
 func (t *stopTarget) scheduler() bool { return t.name == "" }
@@ -97,6 +97,11 @@ func cmdStop(args []string, stdout, stderr io.Writer) int {
 				marker: runner.SchedulerStopPath(stateRoot, s.PID), signal: true})
 		}
 		for slug, info := range specs {
+			if info.Label != slug {
+				fmt.Fprintf(stderr, "nightshift: %s: lock label %q doesn't match; not signalling it\n", slug, info.Label)
+				failed = true
+				continue
+			}
 			if !isNightshiftProc(info.PID) {
 				fmt.Fprintf(stderr, "nightshift: %s: pid %d doesn't look like nightshift; not signalling it\n", slug, info.PID)
 				failed = true
@@ -134,14 +139,15 @@ func cmdStop(args []string, stdout, stderr io.Writer) int {
 		if !t.signal {
 			continue
 		}
-		if b, err := os.ReadFile(t.marker); err == nil && strings.TrimSpace(string(b)) == "now" {
+		prev := runner.ReadStopMarker(t.marker)
+		if prev == "now" {
 			t.already = true
 			fmt.Fprintf(stdout, "nightshift: %s is already stopping (pid %d); waiting\n", t.label(), t.pid)
 			continue
 		}
 		if *afterIter && !t.scheduler() {
 			if sum, ok := runner.ReadRunSummary(stateRoot, t.name); !ok || sum.WaitingUntil == "" {
-				if err := writeMarker(t.marker, "after-iter"); err != nil {
+				if err := runner.WriteStopMarker(t.marker, "after-iter"); err != nil {
 					fmt.Fprintf(stderr, "nightshift: %s: %v\n", t.name, err)
 					failed = true
 					t.signal = false
@@ -154,7 +160,7 @@ func cmdStop(args []string, stdout, stderr io.Writer) int {
 				continue
 			}
 		}
-		if err := writeMarker(t.marker, "now"); err != nil {
+		if err := runner.WriteStopMarker(t.marker, "now"); err != nil {
 			fmt.Fprintf(stderr, "nightshift: %s: %v\n", t.label(), err)
 			failed = true
 			t.signal = false
@@ -165,6 +171,11 @@ func cmdStop(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "nightshift: %s: signal pid %d: %v\n", t.label(), t.pid, err)
 			failed = true
 			t.noWait = true
+			if prev == "" {
+				_ = os.Remove(t.marker)
+			} else {
+				_ = runner.WriteStopMarker(t.marker, prev)
+			}
 		}
 	}
 
@@ -201,31 +212,72 @@ func cmdStop(args []string, stdout, stderr io.Writer) int {
 		var forced []*stopTarget
 		for _, t := range targets {
 			if !t.noWait && stopHeld(stateRoot, t) {
-				_ = signalFn(t.pid, syscall.SIGTERM)
+				t.forced = true
 				forced = append(forced, t)
+				if err := signalFn(t.pid, syscall.SIGTERM); err != nil {
+					fmt.Fprintf(stderr, "nightshift: %s: signal pid %d: %v\n", t.label(), t.pid, err)
+					failed = true
+					t.forceFail = true
+				}
 			}
 		}
+		forcedHeld := func() bool {
+			for _, t := range forced {
+				if !t.forceFail && stopHeld(stateRoot, t) {
+					return true
+				}
+			}
+			return false
+		}
 		var waited time.Duration
-		for anyHeld(noWaitSkip) && waited < forceKillWait {
+		for forcedHeld() && waited < forceKillWait {
 			stopSleep(stopPoll)
 			waited += stopPoll
 		}
+		killed := false
 		for _, t := range forced {
-			if stopHeld(stateRoot, t) {
-				_ = signalFn(t.pid, syscall.SIGKILL)
+			if t.forceFail || !stopHeld(stateRoot, t) {
+				continue
 			}
-			fmt.Fprintf(stdout, "nightshift: forced %s to quit; its state may be a step behind, and any leftover sandbox is removed on the next run\n", t.label())
+			if err := signalFn(t.pid, syscall.SIGKILL); err != nil {
+				fmt.Fprintf(stderr, "nightshift: %s: signal pid %d: %v\n", t.label(), t.pid, err)
+				failed = true
+				t.forceFail = true
+				continue
+			}
+			killed = true
+		}
+		if killed {
+			waited = 0
+			for forcedHeld() && waited < forceKillWait {
+				stopSleep(stopPoll)
+				waited += stopPoll
+			}
+		}
+		for _, t := range forced {
+			switch {
+			case t.forceFail:
+			case stopHeld(stateRoot, t):
+				fmt.Fprintf(stderr, "nightshift: %s (pid %d) is still running after SIGKILL\n", t.label(), t.pid)
+				failed = true
+			default:
+				fmt.Fprintf(stdout, "nightshift: forced %s to quit; its state may be a step behind, and any leftover sandbox is removed on the next run\n", t.label())
+			}
 		}
 	}
 
 	// Report.
 	for _, t := range targets {
-		if t.noWait {
+		if t.noWait || t.forced {
 			continue
 		}
 		switch {
 		case stopHeld(stateRoot, t):
-			fmt.Fprintf(stderr, "nightshift: %s (pid %d) is still stopping after %s; re-run with --force to force quit\n", t.label(), t.pid, *timeout)
+			hint := "; re-run with --force to force quit"
+			if *force {
+				hint = ""
+			}
+			fmt.Fprintf(stderr, "nightshift: %s (pid %d) is still stopping after %s%s\n", t.label(), t.pid, *timeout, hint)
 			failed = true
 		case t.scheduler():
 			fmt.Fprintf(stdout, "stopped scheduler (pid %d)\n", t.pid)
@@ -280,11 +332,4 @@ func stopHeld(stateRoot string, t *stopTarget) bool {
 	}
 	info, ok := runner.RunningSpecs(stateRoot)[t.name]
 	return ok && info.PID == t.pid && info.Nonce == t.nonce
-}
-
-func writeMarker(path, word string) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	return os.WriteFile(path, []byte(word+"\n"), 0o644)
 }
