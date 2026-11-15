@@ -50,7 +50,11 @@ iteration would need to know that is not obvious from the code.
 
 You must NOT commit, edit code, or touch the spec. Only write PROGRESS.md. If the
 spec is under-specified in a way only a human can resolve, write the question to
-QUESTION.md and stop.`
+QUESTION.md and stop.
+
+This session is one-shot: do not start background jobs, schedule wake-ups, or
+end your turn waiting for anything. Finish PROGRESS.md before you stop. Plans
+must not tell workers to run anything in the background.`
 
 // PlanPreamble returns the exact text prepended to the planning iteration's
 // prompt, for callers (e.g. the spec interview) that need to show the agent

@@ -164,3 +164,20 @@ Hard limits (the loop enforces the rest):
 		t.Fatalf("iterPreamble is not the old preamble + newline + one-shot bullet\ngot: %q", iterPreamble)
 	}
 }
+
+func TestPlanPreambleOneShotRule(t *testing.T) {
+	const old = `You are the PLANNING iteration of an automated loop. Read the spec and the
+codebase, then write a concrete, ordered implementation plan into PROGRESS.md:
+the smallest independently-committable steps, in order, plus anything a worker
+iteration would need to know that is not obvious from the code.
+
+You must NOT commit, edit code, or touch the spec. Only write PROGRESS.md. If the
+spec is under-specified in a way only a human can resolve, write the question to
+QUESTION.md and stop.`
+	const para = `This session is one-shot: do not start background jobs, schedule wake-ups, or
+end your turn waiting for anything. Finish PROGRESS.md before you stop. Plans
+must not tell workers to run anything in the background.`
+	if planPreamble != old+"\n\n"+para {
+		t.Fatalf("planPreamble is not the old text + blank line + one-shot paragraph\ngot: %q", planPreamble)
+	}
+}
