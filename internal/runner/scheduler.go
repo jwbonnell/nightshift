@@ -40,13 +40,22 @@ func defaultSpawner(ctx context.Context, args []string, stdout, stderr *linePref
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.CommandContext(ctx, exe, args...)
+	cmd := newChildCmd(ctx, exe, args)
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
 	if err := cmd.Start(); err != nil {
 		return nil, err
 	}
 	return &execWaiter{cmd}, nil
+}
+
+// newChildCmd builds a --jobs child's command in its own process group, so
+// a terminal Ctrl+C (sent to the foreground group) reaches only the
+// scheduler, whose forward is then each child's only signal.
+func newChildCmd(ctx context.Context, exe string, args []string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, exe, args...)
+	setProcGroup(cmd)
+	return cmd
 }
 
 // execWaiter adapts *exec.Cmd to Waiter (exec.Cmd has no Pid method of its
@@ -130,7 +139,9 @@ const schedulerInterruptMessageFmt = "nightshift: interrupt received — stoppin
 // Signal handling: the first SIGINT/SIGTERM cancels opts.Ctx as usual
 // (stopping new starts, same as any other D8 interrupt) and, here, also
 // forwards SIGINT to every currently-running child so each takes its own
-// graceful interrupted path. A second signal must SIGKILL the children
+// graceful interrupted path. Children run in their own process group (see
+// newChildCmd), out of the terminal's foreground group, so this forward is
+// their only signal from a terminal Ctrl+C. A second signal must SIGKILL the children
 // before the process exits — but by the time a second real signal arrives,
 // the generic interrupt goroutine in signal.go is about to call os.Exit
 // directly, with no further chance for this function's own goroutines to
@@ -198,7 +209,9 @@ func runJobs(opts Options, limit int, capSrc string, jobs int) (Status, error) {
 	// at that moment. It exits without doing anything if runJobs itself
 	// returns first (done closes before ctx would ever be cancelled by a
 	// normal, non-interrupted exit — see newInterruptContextWithHook's own
-	// identical done-vs-ctx.Done() race note in signal.go).
+	// identical done-vs-ctx.Done() race note in signal.go). Children are in
+	// their own process group (newChildCmd), so this forward is the only
+	// signal a terminal Ctrl+C gives them.
 	go func() {
 		select {
 		case <-ctx.Done():
