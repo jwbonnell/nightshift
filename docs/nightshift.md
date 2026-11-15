@@ -260,7 +260,8 @@ parent re-executes itself with the same arguments and `NIGHTSHIFT_DETACHED=1`
 terminal — closing the terminal doesn't stop it — stdin from `/dev/null`, and
 stdout/stderr appended to `runs/.detached/<YYYYMMDD-HHMMSS>-<name>.log`
 (`<name>` is `next`, or the spec argument's base name without `.md`). The log
-starts with a `== nightshift run <args> (detached, pid N) at <time> ==` line.
+starts with a `== nightshift run <args> (detached) at <time> ==` line, written
+before the child starts, followed by `== pid N ==` once it has.
 The parent waits up to 5s for the child to take a lock (or die): a child that
 exits early is reported with its exit code and the last 20 log lines, and
 `-d` exits with that code (so a busy spec still exits 7). Otherwise it prints

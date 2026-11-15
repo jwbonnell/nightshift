@@ -65,9 +65,11 @@ func TestRunDetachChildIgnoresFlag(t *testing.T) {
 	}
 	t.Cleanup(func() { detachStart = oldStart })
 	called := false
+	var got runner.Options
 	oldRun := runFn
 	runFn = func(opts runner.Options) (runner.Status, error) {
 		called = true
+		got = opts
 		return runner.StatusComplete, nil
 	}
 	t.Cleanup(func() { runFn = oldRun })
@@ -75,6 +77,9 @@ func TestRunDetachChildIgnoresFlag(t *testing.T) {
 	dispatch([]string{"run", "x", "-d"}, &out, &errb, strings.NewReader(""))
 	if !called {
 		t.Errorf("runFn not called; stderr %q", errb.String())
+	}
+	if got.SpecArg != "x" || got.Next {
+		t.Errorf("Options SpecArg=%q Next=%v, want x/false", got.SpecArg, got.Next)
 	}
 }
 
@@ -107,7 +112,7 @@ func TestRunDetachSuccess(t *testing.T) {
 		t.Errorf("stdout:\n%q\nwant:\n%q", out.String(), want)
 	}
 	b, _ := os.ReadFile(logs[0])
-	if !regexp.MustCompile(`^== nightshift run foo -d \(detached, pid 4242\) at `).Match(b) {
+	if !regexp.MustCompile(`^== nightshift run foo -d \(detached\) at [^\n]+ ==\n== pid 4242 ==\n`).Match(b) {
 		t.Errorf("log header: %q", b)
 	}
 }
@@ -146,7 +151,7 @@ func TestRunDetachEarlyExit(t *testing.T) {
 	if !strings.Contains(errb.String(), fmt.Sprintf("nightshift: detached run exited with code %d:", code)) {
 		t.Errorf("stderr: %q", errb.String())
 	}
-	if !strings.Contains(errb.String(), "no-such-spec") {
+	if !strings.Contains(errb.String(), "no such spec: no-such-spec") {
 		t.Errorf("stderr lacks child's error: %q", errb.String())
 	}
 	logs, _ := filepath.Glob(filepath.Join(home.RunsDir(h), ".detached", "*-no-such-spec.log"))
@@ -154,7 +159,35 @@ func TestRunDetachEarlyExit(t *testing.T) {
 		t.Fatalf("log files: %v", logs)
 	}
 	b, _ := os.ReadFile(logs[0])
-	if !strings.HasPrefix(string(b), "== nightshift run no-such-spec -d (detached, pid ") {
+	if !strings.HasPrefix(string(b), "== nightshift run no-such-spec -d (detached) at ") {
 		t.Errorf("log: %q", b)
+	}
+}
+
+func TestRunDetachHintsUseSlug(t *testing.T) {
+	t.Setenv("NIGHTSHIFT_DETACHED", "")
+	h := t.TempDir()
+	t.Setenv("NIGHTSHIFT_HOME", h)
+	if err := os.MkdirAll(home.ReadyDir(h), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home.ReadyDir(h), "foo.md"), []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldStart, oldSettle := detachStart, detachSettle
+	detachStart = func(string, []string, []string, *os.File) (detachedChild, error) {
+		return fakeChild{pid: 4242}, nil
+	}
+	detachSettle = 0
+	t.Cleanup(func() { detachStart, detachSettle = oldStart, oldSettle })
+
+	var out, errb bytes.Buffer
+	if code := dispatch([]string{"run", "FOO", "-d"}, &out, &errb, strings.NewReader("")); code != 0 {
+		t.Fatalf("exit %d, stderr %q", code, errb.String())
+	}
+	for _, w := range []string{"  watch: nightshift logs foo -f\n", "  stop:  nightshift stop foo\n"} {
+		if !strings.Contains(out.String(), w) {
+			t.Errorf("stdout lacks %q: %q", w, out.String())
+		}
 	}
 }

@@ -13,6 +13,7 @@ import (
 
 	"github.com/jwbonnell/nightshift/internal/home"
 	"github.com/jwbonnell/nightshift/internal/lock"
+	"github.com/jwbonnell/nightshift/internal/runner"
 )
 
 // detachedChild is the started background process, seen through the start
@@ -157,6 +158,9 @@ func detachRun(h string, args []string, next bool, positional []string, stdout, 
 	}
 	defer logf.Close()
 
+	fmt.Fprintf(logf, "== nightshift run %s (detached) at %s ==\n",
+		strings.Join(args, " "), time.Now().Format(time.RFC3339))
+
 	childArgs := append([]string{"run"}, args...)
 	env := append(os.Environ(), "NIGHTSHIFT_DETACHED=1")
 	child, err := detachStart(exe, childArgs, env, logf)
@@ -165,8 +169,7 @@ func detachRun(h string, args []string, next bool, positional []string, stdout, 
 		return 1
 	}
 	pid := child.Pid()
-	fmt.Fprintf(logf, "== nightshift run %s (detached, pid %d) at %s ==\n",
-		strings.Join(args, " "), pid, time.Now().Format(time.RFC3339))
+	fmt.Fprintf(logf, "== pid %d ==\n", pid)
 
 	locksDir := filepath.Join(runs, ".locks")
 	var elapsed time.Duration
@@ -185,7 +188,13 @@ func detachRun(h string, args []string, next bool, positional []string, stdout, 
 		elapsed += detachPoll
 	}
 
-	watch, stop := "nightshift logs "+name+" -f", "nightshift stop "+name
+	slug := name
+	if !next {
+		if s, err := runner.ResolveSlug(h, specArg); err == nil {
+			slug = s
+		}
+	}
+	watch, stop := "nightshift logs "+slug+" -f", "nightshift stop "+slug
 	if next {
 		watch, stop = "nightshift status -w", "nightshift stop --all"
 	}

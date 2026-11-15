@@ -370,6 +370,16 @@ func locateSpec(opts Options) (string, error) {
 	return "", fmt.Errorf("no such spec: %s (looked in %s)", opts.SpecArg, readyDir)
 }
 
+// ResolveSlug returns the slug of the ready spec specArg names, using the same
+// lookup as run (no readiness side effects beyond locateSpec's own).
+func ResolveSlug(homeDir, specArg string) (string, error) {
+	p, err := locateSpec(Options{Home: homeDir, SpecArg: specArg})
+	if err != nil {
+		return "", err
+	}
+	return slugFromFilename(filepath.Base(p)), nil
+}
+
 // resolveSpec locates, reads, and fully validates one spec's frontmatter.
 func resolveSpec(opts Options) (*Spec, error) {
 	path, err := locateSpec(opts)
