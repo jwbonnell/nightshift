@@ -22,14 +22,29 @@ When a spec fixes one, remove it.
 | nightshift-opencode-nested-errors | opencode nested error events (message/status/isRetryable) read and retried correctly; every planner code edit, committed or not, logged to runner.log and PROGRESS.md |
 | nightshift-detach-stop | `run -d`/`--detach` runs in the background with a log under `runs/.detached/`; `nightshift stop <slug>... \| --all` with `--after-iter`, `--timeout`, `--force`; stop-request markers; `--next` schedulers hold a lock |
 | nightshift-detach-stop-fixes | one stop/Ctrl+C signal per child (scheduler marks children, children in own process group, stale marker cleared); `stop --all` checks labels; honest force/failure reporting; 0600 no-follow markers; detach header first and real-slug hints |
+| nightshift-no-background | The iteration and planning prompts say the session is one-shot: no background jobs, no scheduled wake-ups, no ending the turn waiting; checks run in the foreground |
 
 ## Runner gaps (worth a spec)
 
+- **Detect a waiting agent.** An iteration whose final agent message mentions running
+  something "in the background" or committing "once it completes", with no commit, could
+  get a runner hint in PROGRESS.md.
 - **Prune old `runs/.detached` logs.** Detached run logs accumulate with no cleanup.
 - **A question is lost when the same iteration goes red.** `loop()` checks the red streak
   before QUESTION.md, so an iteration that writes QUESTION.md and leaves verify red ends
   `red`, and the question is missing from the result note. Blocked should win, or the note
   should include the question either way.
+
+## Detach-stop leftovers (from the nightshift-detach-stop-fixes review)
+
+- `stop.go` drops errors from restoring the marker after a failed signal.
+- The unreachable `if *force { hint = "" }` branch.
+- `TestSchedulerForwardSkipsStoppingChild` uses real sleeps and reads `a.signals[0]`
+  without the lock.
+- The docs don't mention that `--force` can wait up to 10s more after SIGKILL.
+- With a `depends_on` base, a resume logs a false `upstream moved: base_ref=main was
+  <dep tip>, now <main>` line, because it compares main with the integrated base instead
+  of `base_resolved`.
 
 ## Test and cleanup leftovers
 

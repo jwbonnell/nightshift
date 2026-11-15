@@ -10,4 +10,5 @@
 - Nothing silently depends on the machine: time zone, network beyond the sandbox
   allow-list, HOME, global git config, absolute host paths, Docker inside verify.
 - The verify command is hermetic and reasonably fast, and it covers the code the tasks change.
+- If verify is slow (minutes), the spec's Context says so, so workers run targeted checks instead of backgrounding the full suite.
 - No template placeholders remain.

@@ -186,3 +186,43 @@ func TestDryRunNoImageOmitsLineAndTemplate(t *testing.T) {
 		t.Fatalf("dry-run output should not contain --template without image:\n%s", out)
 	}
 }
+
+func TestDryRunShowsOneShotRule(t *testing.T) {
+	repo := newSourceRepo(t)
+	homeDir := t.TempDir()
+	writeReadySpec(t, homeDir, "demo", "", repo)
+	opts := Options{
+		SpecArg:   "demo",
+		Home:      homeDir,
+		StateRoot: home.RunsDir(homeDir),
+		SbxBin:    "sbx",
+		ClaudeBin: "claude",
+	}
+	sp, err := resolveSpec(opts)
+	if err != nil {
+		t.Fatalf("resolveSpec: %v", err)
+	}
+	sha, err := resolveBase(sp.Repo, sp.Base)
+	if err != nil {
+		t.Fatalf("resolveBase: %v", err)
+	}
+	sp.BaseSHA = sha
+
+	var buf strings.Builder
+	printPlan(&buf, opts, sp, 2, "default")
+	out := buf.String()
+
+	planIdx := strings.Index(out, "--- planning prompt ---")
+	iterIdx := strings.Index(out, "--- iteration prompt ---")
+	if planIdx < 0 || iterIdx < planIdx {
+		t.Fatalf("prompt headers missing or out of order\n%s", out)
+	}
+	plan, iter := out[planIdx:iterIdx], out[iterIdx:]
+	if !strings.Contains(plan, "This session is one-shot: do not start background jobs") ||
+		!strings.Contains(plan, "must not tell workers to run anything in the background.") {
+		t.Fatalf("planning prompt missing one-shot rule\n%s", plan)
+	}
+	if !strings.Contains(iter, "This session is one-shot: nothing resumes it.") {
+		t.Fatalf("iteration prompt missing one-shot rule\n%s", iter)
+	}
+}
