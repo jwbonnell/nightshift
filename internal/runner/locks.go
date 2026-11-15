@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/jwbonnell/nightshift/internal/gitx"
@@ -30,6 +31,43 @@ func stopRequestPath(stateRoot, slug string) string {
 
 // StopRequestPath is the exported form for the stop command.
 func StopRequestPath(stateRoot, slug string) string { return stopRequestPath(stateRoot, slug) }
+
+// writeStopMarker writes word (plus a newline) to a stop marker, creating its
+// directory if needed. The marker is opened O_NOFOLLOW with mode 0600, so a
+// symlink planted at the path is an error rather than followed.
+func writeStopMarker(path, word string) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString(word + "\n"); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+// readStopMarker returns a stop marker's trimmed contents, or "" if it is
+// absent, unreadable or a symlink.
+func readStopMarker(path string) string {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, 64))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+// WriteStopMarker and ReadStopMarker are the exported forms for the stop command.
+func WriteStopMarker(path, word string) error { return writeStopMarker(path, word) }
+func ReadStopMarker(path string) string       { return readStopMarker(path) }
 
 // schedulerLockPath is the lock a --next scheduler holds for its lifetime.
 func schedulerLockPath(stateRoot string, pid int) string {

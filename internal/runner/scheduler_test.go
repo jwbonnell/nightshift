@@ -966,3 +966,138 @@ func TestJobsSignalsForwarded(t *testing.T) {
 		t.Fatal("runJobs did not return after the fake child exited")
 	}
 }
+
+func TestWriteStopMarkerNoFollow(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target")
+	if err := os.WriteFile(target, []byte("orig"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeStopMarker(link, "now"); err == nil {
+		t.Fatal("writeStopMarker followed a symlink without error")
+	}
+	if b, _ := os.ReadFile(target); string(b) != "orig" {
+		t.Fatalf("symlink target changed: %q", b)
+	}
+	if got := readStopMarker(link); got != "" {
+		t.Fatalf("readStopMarker followed a symlink: %q", got)
+	}
+
+	fresh := filepath.Join(dir, "sub", "stop-request")
+	if err := writeStopMarker(fresh, "now"); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(fresh)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Fatalf("mode = %v, want 0600", fi.Mode().Perm())
+	}
+	if b, _ := os.ReadFile(fresh); string(b) != "now\n" {
+		t.Fatalf("contents = %q", b)
+	}
+	if got := readStopMarker(fresh); got != "now" {
+		t.Fatalf("readStopMarker = %q", got)
+	}
+	if got := readStopMarker(filepath.Join(dir, "missing")); got != "" {
+		t.Fatalf("readStopMarker(missing) = %q", got)
+	}
+}
+
+func TestSchedulerClearsStaleStopMarker(t *testing.T) {
+	repo := newSourceRepo(t)
+	homeDir := t.TempDir()
+	writeReadySpec(t, homeDir, "a", "", repo)
+	stateRoot := home.RunsDir(homeDir)
+
+	stale := schedulerStopPath(stateRoot, os.Getpid())
+	if err := writeStopMarker(stale, "now"); err != nil {
+		t.Fatal(err)
+	}
+	var gone atomic.Bool
+	spawn := func(_ context.Context, args []string, stdout, stderr *linePrefixWriter) (Waiter, error) {
+		_, err := os.Lstat(stale)
+		gone.Store(os.IsNotExist(err))
+		return &fakeWaiter{}, nil
+	}
+	opts := Options{
+		Next: true, Jobs: 1, Home: homeDir, StateRoot: stateRoot,
+		Stdout: io.Discard, Stderr: io.Discard, Stdin: strings.NewReader(""), Spawn: spawn,
+	}
+	runJobs(opts, 1, "test", 1)
+	if !gone.Load() {
+		t.Fatal("stale scheduler stop marker still present when the first child started")
+	}
+}
+
+func TestSchedulerForwardSkipsStoppingChild(t *testing.T) {
+	repo := newSourceRepo(t)
+	homeDir := t.TempDir()
+	writeReadySpec(t, homeDir, "a", "", repo)
+	writeReadySpec(t, homeDir, "b", "", repo)
+	stateRoot := home.RunsDir(homeDir)
+
+	block := make(chan struct{})
+	var mu sync.Mutex
+	waiters := map[string]*signalRecordingWaiter{}
+	spawnedCh := make(chan struct{}, 2)
+	spawn := func(_ context.Context, args []string, stdout, stderr *linePrefixWriter) (Waiter, error) {
+		slug := slugFromRunArgs(args)
+		w := &signalRecordingWaiter{block: block}
+		mu.Lock()
+		waiters[slug] = w
+		mu.Unlock()
+		if slug == "b" {
+			if err := writeStopMarker(stopRequestPath(stateRoot, "b"), "now"); err != nil {
+				t.Error(err)
+			}
+		}
+		spawnedCh <- struct{}{}
+		return w, nil
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	opts := Options{
+		Next: true, Jobs: 2, Home: homeDir, StateRoot: stateRoot,
+		Stdout: io.Discard, Stderr: io.Discard, Stdin: strings.NewReader(""), Spawn: spawn,
+		Ctx: ctx,
+	}
+	runDone := make(chan struct{})
+	go func() {
+		defer close(runDone)
+		runJobs(opts, 2, "test", 2)
+	}()
+	<-spawnedCh
+	<-spawnedCh
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+
+	mu.Lock()
+	a, b := waiters["a"], waiters["b"]
+	mu.Unlock()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && a.signalCount() < 1 {
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if n := a.signalCount(); n != 1 || a.signals[0] != os.Interrupt {
+		t.Fatalf("a signals = %v, want [interrupt]", a.signals)
+	}
+	if n := b.signalCount(); n != 0 {
+		t.Fatalf("b (already stopping) got %d signals", n)
+	}
+	if got := readStopMarker(stopRequestPath(stateRoot, "a")); got != "now" {
+		t.Fatalf("a's marker = %q, want now", got)
+	}
+	close(block)
+	select {
+	case <-runDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("runJobs did not return")
+	}
+}

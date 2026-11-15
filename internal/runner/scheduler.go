@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"sort"
 	"strconv"
 	"sync"
 	"syscall"
@@ -146,6 +147,9 @@ func runJobs(opts Options, limit int, capSrc string, jobs int) (Status, error) {
 		return StatusError, err
 	}
 	defer schedLock.Release()
+	// A SIGKILLed scheduler can leave its marker behind; a later scheduler
+	// that reuses the pid must not look "already stopping".
+	_ = os.Remove(schedulerStopPath(opts.StateRoot, pid))
 	defer os.Remove(schedulerStopPath(opts.StateRoot, pid))
 	spawn := opts.Spawn
 	if spawn == nil {
@@ -210,8 +214,22 @@ func runJobs(opts Options, limit int, capSrc string, jobs int) (Status, error) {
 		runningMu.Lock()
 		defer runningMu.Unlock()
 		fmt.Fprintf(opts.Stderr, schedulerInterruptMessageFmt, len(runningWaiters))
-		for _, w := range runningWaiters {
-			_ = w.Signal(os.Interrupt)
+		slugs := make([]string, 0, len(runningWaiters))
+		for slug := range runningWaiters {
+			slugs = append(slugs, slug)
+		}
+		sort.Strings(slugs)
+		for _, slug := range slugs {
+			// A child already marked "now" has had a stop (from
+			// `nightshift stop <slug>`); a second signal would force-quit
+			// it. Otherwise mark it first so a later `stop <slug>` just
+			// waits. Signal even if the marker write fails.
+			p := stopRequestPath(opts.StateRoot, slug)
+			if readStopMarker(p) == "now" {
+				continue
+			}
+			_ = writeStopMarker(p, "now")
+			_ = runningWaiters[slug].Signal(os.Interrupt)
 		}
 	}()
 

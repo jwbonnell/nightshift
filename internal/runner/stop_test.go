@@ -24,7 +24,7 @@ func stopOpts(homeDir string, sb *stubSandbox) Options {
 	}
 }
 
-func writeStopMarker(t *testing.T, stateRoot, content string) {
+func putStopMarker(t *testing.T, stateRoot, content string) {
 	t.Helper()
 	p := stopRequestPath(stateRoot, "demo")
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -54,7 +54,7 @@ func TestStopRequestBeforeIteration(t *testing.T) {
 	sb.agent = func(ctx context.Context, iter int, dir string) error {
 		if iter == 2 { // iteration 1 is the planning pass
 			commitFile(t, dir, "work.go", "package main\n", "work")
-			writeStopMarker(t, stateRoot, "after-iter")
+			putStopMarker(t, stateRoot, "after-iter")
 		}
 		return nil
 	}
@@ -87,7 +87,7 @@ func TestStopRequestSkipsReviewRound(t *testing.T) {
 		if iter == 2 {
 			commitFile(t, dir, "work.go", "package main\n", "work")
 			touchComplete(t, dir)
-			writeStopMarker(t, markerDir, "after-iter")
+			putStopMarker(t, markerDir, "after-iter")
 		}
 		return nil
 	}
@@ -115,7 +115,7 @@ func TestStopRequestAfterPlanning(t *testing.T) {
 
 	sb := newStubSandbox()
 	sb.agent = func(ctx context.Context, iter int, dir string) error {
-		writeStopMarker(t, stateRoot, "after-iter")
+		putStopMarker(t, stateRoot, "after-iter")
 		return nil
 	}
 	sb.verify = alwaysGreenVerify
@@ -141,7 +141,7 @@ func TestStaleStopRequestCleared(t *testing.T) {
 	homeDir := t.TempDir()
 	writeReadySpec(t, homeDir, "demo", "", repo)
 	stateRoot := home.RunsDir(homeDir)
-	writeStopMarker(t, stateRoot, "now")
+	putStopMarker(t, stateRoot, "now")
 
 	sb := newStubSandbox()
 	sb.agent = completingAgent(t)
