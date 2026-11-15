@@ -1,7 +1,10 @@
-usage: nightshift run <spec-name|path> [--fresh [--yes]] [--max-iter N] [--extend-iter N] [--until HH:MM] [--base REF] [--max-concurrent N] [--ignore-deps] [--plan-only] [-f] [--dry-run]
-       nightshift run --next [--until HH:MM] [--max-concurrent N] [--jobs N] [-f] [--dry-run]
+usage: nightshift run <spec-name|path> [--fresh [--yes]] [--max-iter N] [--extend-iter N] [--until HH:MM] [--base REF] [--max-concurrent N] [--ignore-deps] [--plan-only] [-f] [-d] [--dry-run]
+       nightshift run --next [--until HH:MM] [--max-concurrent N] [--jobs N] [-f] [-d] [--dry-run]
   -base string
     	branch/ref/sha the run starts from (default: spec base:/NIGHTSHIFT_BASE/origin HEAD)
+  -d	detach: run in the background, logging to runs/.detached/
+  -detach
+    	alias for -d
   -dry-run
     	resolve, validate, and print the plan; run nothing
   -extend-iter string

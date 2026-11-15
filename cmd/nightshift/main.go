@@ -72,8 +72,8 @@ usage:
   nightshift lint <spec> [--no-verify]  check a draft or ready spec (verify runs on the base commit in sbx)
   nightshift done <slug>... | --complete
                                         move ready specs to specs/done/
-  nightshift run <spec> [flags]         run one ready spec (nightshift run -h for flags)
-  nightshift run --next [flags]         run the oldest eligible ready spec
+  nightshift run <spec> [-d] [flags]     run one ready spec (nightshift run -h for flags)
+  nightshift run --next [-d] [flags]     run the oldest eligible ready spec
   nightshift status [--all | --since <dur> | --done N] [--repo <name>] [-w [N]] | <slug>
                                         list every spec, or show one run in detail
   nightshift logs [<slug>] [-f] [--agent [--raw] [--iter N]] [--verify N] [-n N]
@@ -734,11 +734,13 @@ func cmdRun(args []string, stdout, stderr io.Writer, stdin io.Reader) int {
 	follow := fs.Bool("f", false, "follow: show runner.log and the rendered agent.log live (prefixed per spec under --next --jobs)")
 	fs.BoolVar(follow, "follow", false, "alias for -f")
 	planOnly := fs.Bool("plan-only", false, "run only the planning pass, then stop")
+	detach := fs.Bool("d", false, "detach: run in the background, logging to runs/.detached/")
+	fs.BoolVar(detach, "detach", false, "alias for -d")
 	jobs := fs.Int("jobs", -1, "with --next, run up to N eligible specs at once (default: NIGHTSHIFT_JOBS/1, capped by max-concurrent)")
 
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "usage: nightshift run <spec-name|path> [--fresh [--yes]] [--max-iter N] [--extend-iter N] [--until HH:MM] [--base REF] [--max-concurrent N] [--ignore-deps] [--plan-only] [-f] [--dry-run]")
-		fmt.Fprintln(stderr, "       nightshift run --next [--until HH:MM] [--max-concurrent N] [--jobs N] [-f] [--dry-run]")
+		fmt.Fprintln(stderr, "usage: nightshift run <spec-name|path> [--fresh [--yes]] [--max-iter N] [--extend-iter N] [--until HH:MM] [--base REF] [--max-concurrent N] [--ignore-deps] [--plan-only] [-f] [-d] [--dry-run]")
+		fmt.Fprintln(stderr, "       nightshift run --next [--until HH:MM] [--max-concurrent N] [--jobs N] [-f] [-d] [--dry-run]")
 		fs.PrintDefaults()
 	}
 
@@ -769,6 +771,20 @@ func cmdRun(args []string, stdout, stderr io.Writer, stdin io.Reader) int {
 	if *follow && *dryRun {
 		fmt.Fprintln(stderr, "nightshift: -f can't be used with --dry-run")
 		return 2
+	}
+
+	if *detach && os.Getenv("NIGHTSHIFT_DETACHED") != "1" {
+		switch {
+		case *follow:
+			fmt.Fprintln(stderr, "nightshift: -d can't be used with -f; watch with nightshift logs -f")
+			return 2
+		case *dryRun:
+			fmt.Fprintln(stderr, "nightshift: -d can't be used with --dry-run")
+			return 2
+		case *fresh && !*yes:
+			fmt.Fprintln(stderr, "nightshift: -d --fresh needs --yes (a detached run can't prompt)")
+			return 2
+		}
 	}
 
 	if *ignoreDeps && *next {
@@ -804,6 +820,10 @@ func cmdRun(args []string, stdout, stderr io.Writer, stdin io.Reader) int {
 	h, ok := resolveHome(stderr)
 	if !ok {
 		return 1
+	}
+
+	if *detach && os.Getenv("NIGHTSHIFT_DETACHED") != "1" {
+		return detachRun(h, args, *next, positional, stdout, stderr)
 	}
 
 	// NewSchedulerInterruptContext is safe to use unconditionally here: a
