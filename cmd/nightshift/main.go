@@ -72,8 +72,8 @@ usage:
   nightshift lint <spec> [--no-verify]  check a draft or ready spec (verify runs on the base commit in sbx)
   nightshift done <slug>... | --complete
                                         move ready specs to specs/done/
-  nightshift run <spec> [-d] [flags]     run one ready spec (nightshift run -h for flags)
-  nightshift run --next [-d] [flags]     run the oldest eligible ready spec
+  nightshift run <spec> [-d] [flags]    run one ready spec (nightshift run -h for flags)
+  nightshift run --next [-d] [flags]    run the oldest eligible ready spec
   nightshift status [--all | --since <dur> | --done N] [--repo <name>] [-w [N]] | <slug>
                                         list every spec, or show one run in detail
   nightshift stop <slug>... [--after-iter] [--timeout DUR] [--force] | --all

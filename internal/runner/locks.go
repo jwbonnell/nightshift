@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -115,26 +114,6 @@ func RunningSchedulers(stateRoot string) []lock.Info {
 // RunningSpecs maps slug -> holder for every spec lock held by a live process.
 func RunningSpecs(stateRoot string) map[string]lock.Info {
 	return heldLocks(stateRoot, "spec-")
-}
-
-// RunSummary is the slice of run.json the stop command needs.
-type RunSummary struct {
-	Status       string
-	Iterations   int
-	WaitingUntil string
-}
-
-// ReadRunSummary reads <stateRoot>/<slug>/run.json; ok is false if absent or bad.
-func ReadRunSummary(stateRoot, slug string) (RunSummary, bool) {
-	b, err := os.ReadFile(filepath.Join(stateRoot, slug, "run.json"))
-	if err != nil {
-		return RunSummary{}, false
-	}
-	var st runState
-	if err := json.Unmarshal(b, &st); err != nil {
-		return RunSummary{}, false
-	}
-	return RunSummary{Status: st.Status, Iterations: st.Iterations, WaitingUntil: st.WaitingUntil}, true
 }
 
 func slotLockPath(stateRoot string, n int) string {

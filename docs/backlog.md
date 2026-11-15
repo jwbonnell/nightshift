@@ -21,6 +21,7 @@ When a spec fixes one, remove it.
 | (by hand) | `newTestRun` resolves the limit config, so the rate-limit test no longer hangs between 8pm and 2am Eastern |
 | nightshift-opencode-nested-errors | opencode nested error events (message/status/isRetryable) read and retried correctly; every planner code edit, committed or not, logged to runner.log and PROGRESS.md |
 | nightshift-detach-stop | `run -d`/`--detach` runs in the background with a log under `runs/.detached/`; `nightshift stop <slug>... \| --all` with `--after-iter`, `--timeout`, `--force`; stop-request markers; `--next` schedulers hold a lock |
+| nightshift-detach-stop-fixes | one stop/Ctrl+C signal per child (scheduler marks children, children in own process group, stale marker cleared); `stop --all` checks labels; honest force/failure reporting; 0600 no-follow markers; detach header first and real-slug hints |
 
 ## Runner gaps (worth a spec)
 

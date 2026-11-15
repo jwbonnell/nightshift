@@ -458,6 +458,10 @@ prints `nightshift: <slug> is not running` and counts as a failure (exit 1).
   to its own children, so only runs whose parent isn't a scheduler are
   signalled directly. With nothing running it prints `nothing is running`
   and exits 0. `--all` can't take slugs or `--after-iter`.
+  A `--next` scheduler marks each child it stops (`now`) before forwarding, so a
+  later `stop <child>` just waits instead of sending a second signal. Scheduler
+  children run in their own process group, so a terminal Ctrl+C on `run --next`
+  reaches each child only once, via the scheduler.
 - **`--force`.** After the timeout (or at once if a stop is already under
   way) sends a second SIGTERM — the force-quit path — and SIGKILL if the
   process is still alive 10s later. A forced run's state may be a step

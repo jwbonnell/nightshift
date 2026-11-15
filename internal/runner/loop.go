@@ -36,9 +36,6 @@ func (r *run) fail(err error) Status {
 	return StatusError
 }
 
-// appendProgress appends one dated line to PROGRESS.md, stamped with the
-// live wall clock at write time (D11.9) rather than the run's frozen
-// start time.
 // stopRequested reports whether `nightshift stop` left a marker for this
 // spec. It is consulted only at iteration boundaries, never mid-iteration.
 func (r *run) stopRequested() bool {
@@ -51,6 +48,9 @@ func (r *run) logStopRequest(msg string) {
 	r.appendProgress(msg)
 }
 
+// appendProgress appends one dated line to PROGRESS.md, stamped with the
+// live wall clock at write time (D11.9) rather than the run's frozen
+// start time.
 func (r *run) appendProgress(line string) {
 	r.scaffoldAppend(r.progressPath(), fmt.Sprintf("\n- %s %s\n", r.opts.clockFn()().Format("2006-01-02 15:04"), line))
 }
