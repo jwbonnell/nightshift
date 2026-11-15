@@ -134,6 +134,11 @@ func cmdStop(args []string, stdout, stderr io.Writer) int {
 		if !t.signal {
 			continue
 		}
+		if b, err := os.ReadFile(t.marker); err == nil && strings.TrimSpace(string(b)) == "now" {
+			t.already = true
+			fmt.Fprintf(stdout, "nightshift: %s is already stopping (pid %d); waiting\n", t.label(), t.pid)
+			continue
+		}
 		if *afterIter && !t.scheduler() {
 			if sum, ok := runner.ReadRunSummary(stateRoot, t.name); !ok || sum.WaitingUntil == "" {
 				if err := writeMarker(t.marker, "after-iter"); err != nil {
@@ -148,11 +153,6 @@ func cmdStop(args []string, stdout, stderr io.Writer) int {
 				t.noWait = true
 				continue
 			}
-		}
-		if b, err := os.ReadFile(t.marker); err == nil && strings.TrimSpace(string(b)) == "now" {
-			t.already = true
-			fmt.Fprintf(stdout, "nightshift: %s is already stopping (pid %d); waiting\n", t.label(), t.pid)
-			continue
 		}
 		if err := writeMarker(t.marker, "now"); err != nil {
 			fmt.Fprintf(stderr, "nightshift: %s: %v\n", t.label(), err)

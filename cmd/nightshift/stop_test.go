@@ -263,3 +263,26 @@ func TestStopUsageErrors(t *testing.T) {
 		}
 	}
 }
+
+// A pending `now` stop must never be downgraded to after-iter, or a later
+// plain stop would send a second (force-quit) SIGTERM.
+func TestStopAfterIterKeepsNowMarker(t *testing.T) {
+	e := newStopEnv(t)
+	pid := livePID(t)
+	e.hold("spec-foo", pid, "foo")
+	e.runJSON("foo", `{"iterations":1}`)
+	os.WriteFile(filepath.Join(e.root, "foo", "stop-request"), []byte("now\n"), 0o644)
+	n := 0
+	stopSleep = func(time.Duration) {
+		if n++; n == 2 {
+			e.release("spec-foo")
+		}
+	}
+	code, out, _ := runStop("foo", "--after-iter")
+	if code != 0 || len(e.sigs) != 0 || strings.TrimSpace(e.marker("foo")) != "now" {
+		t.Fatalf("code %d sigs %v marker %q", code, e.sigs, e.marker("foo"))
+	}
+	if !strings.Contains(out, "is already stopping") {
+		t.Fatalf("out = %q", out)
+	}
+}
