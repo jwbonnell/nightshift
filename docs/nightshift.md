@@ -59,6 +59,7 @@ nightshift lint <spec> [--no-verify]  check a draft or ready spec (verify runs o
 nightshift done <slug>... | --complete move ready spec(s) to specs/done/
 nightshift run <spec> [flags]         run one ready spec (nightshift run -h for flags)
 nightshift run --next [flags]         run eligible ready specs, one after another
+nightshift stop <slug>... | --all     stop running spec(s) cleanly (--after-iter, --timeout, --force)
 nightshift status [--all | --since <dur> | --done N] [--repo <name>] [-w [N]] | <slug>
                                       list every spec, or show one run in detail
 nightshift logs [<slug>] [flags]      show or follow a run's logs (nightshift logs -h)
@@ -211,10 +212,13 @@ and whose lock isn't held, in slug order, then prints `marked N done` (or
 ### `run <spec-name|path> [flags]` / `run --next [flags]`
 
 ```
-usage: nightshift run <spec-name|path> [--fresh [--yes]] [--max-iter N] [--extend-iter N] [--until HH:MM] [--base REF] [--max-concurrent N] [--ignore-deps] [-f] [--dry-run]
-       nightshift run --next [--until HH:MM] [--max-concurrent N] [--jobs N] [-f] [--dry-run]
+usage: nightshift run <spec-name|path> [--fresh [--yes]] [--max-iter N] [--extend-iter N] [--until HH:MM] [--base REF] [--max-concurrent N] [--ignore-deps] [--plan-only] [-f] [-d] [--dry-run]
+       nightshift run --next [--until HH:MM] [--max-concurrent N] [--jobs N] [-f] [-d] [--dry-run]
   -base string
         branch/ref/sha the run starts from (default: spec base:/NIGHTSHIFT_BASE/origin HEAD)
+  -d	detach: run in the background, logging to runs/.detached/
+  -detach
+        alias for -d
   -dry-run
         resolve, validate, and print the plan; run nothing
   -extend-iter string
@@ -249,6 +253,21 @@ other stop (red streak, stall, blocked, complete, interrupt, `--until`,
 usage limit) still wins. Each grant is logged in `runner.log` and appended to
 `PROGRESS.md`, and recorded as `extended=N` in history and `extended: N` in
 the result note. A run that stops earning ends `capped` as before.
+
+`-d` / `--detach` starts the run as a background process and returns. The
+parent re-executes itself with the same arguments and `NIGHTSHIFT_DETACHED=1`
+(a child that sees it ignores `-d`), in a new session with no controlling
+terminal — closing the terminal doesn't stop it — stdin from `/dev/null`, and
+stdout/stderr appended to `runs/.detached/<YYYYMMDD-HHMMSS>-<name>.log`
+(`<name>` is `next`, or the spec argument's base name without `.md`). The log
+starts with a `== nightshift run <args> (detached, pid N) at <time> ==` line.
+The parent waits up to 5s for the child to take a lock (or die): a child that
+exits early is reported with its exit code and the last 20 log lines, and
+`-d` exits with that code (so a busy spec still exits 7). Otherwise it prints
+the pid, the log path, and the `logs -f` and `stop` commands, and exits 0.
+Notifications still fire as usual. `-d` can't be combined with `-f` or
+`--dry-run`, and `-d --fresh` needs `--yes` (all usage errors, exit 2).
+Detached logs aren't pruned automatically.
 
 Flags may appear before or after the spec name. Without `--next`, exactly
 one positional (a slug, a bare filename, or a path) is required; with
@@ -409,6 +428,44 @@ re-plans.
 `--plan-only` can't be combined with `--next` (usage error, exit 2), and a
 usage limit never waits under it: the run ends `rate-limited`. `--dry-run
 --plan-only` adds a `plan-only:   yes` line and creates nothing.
+
+### `stop <slug>... | --all`
+
+```
+nightshift stop <slug>... [--after-iter] [--timeout DUR] [--force]
+nightshift stop --all [--timeout DUR] [--force]
+```
+
+Stops a running spec the way Ctrl+C does: the agent is stopped, the
+in-flight iteration's dirty work is captured, state is saved, and the run ends
+`interrupted` and resumable (`nightshift run <slug>`). Each target's holder is
+found through its spec lock, and nothing is signalled unless the lock's label
+matches and the pid is a live nightshift process. A slug that isn't running
+prints `nightshift: <slug> is not running` and counts as a failure (exit 1).
+
+- **Default (stop now).** Writes `now` to `runs/<slug>/stop-request`, sends
+  one SIGTERM, then waits (up to `--timeout`, default `3m`) for the lock to
+  clear and prints `stopped <slug> (interrupted after iteration N); resume
+  with: nightshift run <slug>`.
+- **`--after-iter`.** Writes `after-iter` to the marker and sends no signal;
+  the run finishes its current iteration and stops before the next iteration,
+  right after planning, or before a review round — never mid-agent. `stop`
+  returns at once. If the run is waiting on a usage limit nothing is in flight,
+  so it falls back to the default.
+- **`--all`.** Stops every `--next` scheduler (each holds
+  `runs/.locks/next-<pid>.lock`) and every run. A scheduler forwards the stop
+  to its own children, so only runs whose parent isn't a scheduler are
+  signalled directly. With nothing running it prints `nothing is running`
+  and exits 0. `--all` can't take slugs or `--after-iter`.
+- **`--force`.** After the timeout (or at once if a stop is already under
+  way) sends a second SIGTERM — the force-quit path — and SIGKILL if the
+  process is still alive 10s later. A forced run's state may be a step
+  behind; any leftover sandbox is removed on the next run of the spec.
+
+**The double-signal rule:** a second SIGTERM force-quits without saving, so
+`stop` sends at most one to any process unless `--force` is given. A repeat
+`stop` sees the `now` marker and just waits; `--all` never signals a
+scheduler's children itself.
 
 ### `status`
 
@@ -693,6 +750,8 @@ that is the full stream-json (see [Watching a run](#watching-a-run)).
 ```
 nightshift logs [<slug>] [-f] [--agent [--raw] [--iter N]] [--verify N] [-n N]
 nightshift run <spec> -f        # alias --follow
+nightshift run <spec> -d        # background; then: nightshift logs <slug> -f
+nightshift stop <slug>          # stop it cleanly (--after-iter to let the iteration finish)
 ```
 
 `logs` prints the last `-n` lines (default 40, `0` = all) of `runner.log`.
@@ -1618,6 +1677,8 @@ is no cross-invocation selection lock preventing the race itself.
 - **Investigate one run**: `nightshift status <slug>` — gives you the
   state dir, both log files, the latest result note, and the exact `git`
   command to review the diff.
+- **Stop a run cleanly**: `nightshift stop <slug>` (or `--after-iter`,
+  `--all`); watch it with `nightshift logs <slug> -f`.
 - **A run was interrupted or hit a recoverable status**: just run
   `nightshift run <slug>` again; it resumes the same clone and branch.
 - **Start a spec over from scratch**: `nightshift run <slug> --fresh`

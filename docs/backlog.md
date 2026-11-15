@@ -20,9 +20,11 @@ When a spec fixes one, remove it.
 | nightshift-status-hide-done | `status` hides done rows by default; footer `+N done (--done N, --since <dur> or --all to show)`; `--done N`/`--since`/`--all` unchanged |
 | (by hand) | `newTestRun` resolves the limit config, so the rate-limit test no longer hangs between 8pm and 2am Eastern |
 | nightshift-opencode-nested-errors | opencode nested error events (message/status/isRetryable) read and retried correctly; every planner code edit, committed or not, logged to runner.log and PROGRESS.md |
+| nightshift-detach-stop | `run -d`/`--detach` runs in the background with a log under `runs/.detached/`; `nightshift stop <slug>... \| --all` with `--after-iter`, `--timeout`, `--force`; stop-request markers; `--next` schedulers hold a lock |
 
 ## Runner gaps (worth a spec)
 
+- **Prune old `runs/.detached` logs.** Detached run logs accumulate with no cleanup.
 - **A question is lost when the same iteration goes red.** `loop()` checks the red streak
   before QUESTION.md, so an iteration that writes QUESTION.md and leaves verify red ends
   `red`, and the question is missing from the result note. Blocked should win, or the note
