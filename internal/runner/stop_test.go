@@ -3,13 +3,18 @@ package runner
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/jwbonnell/nightshift/internal/home"
+	"github.com/jwbonnell/nightshift/internal/lock"
 )
 
 func stopOpts(homeDir string, sb *stubSandbox) Options {
@@ -147,5 +152,82 @@ func TestStaleStopRequestCleared(t *testing.T) {
 	}
 	if _, err := os.Lstat(stopRequestPath(stateRoot, "demo")); err == nil {
 		t.Fatalf("stale marker survived")
+	}
+}
+
+func TestSchedulerHoldsLock(t *testing.T) {
+	repo := newSourceRepo(t)
+	homeDir := t.TempDir()
+	writeReadySpec(t, homeDir, "a", "created: 2026-01-01T00:00:00Z\n", repo)
+	stateRoot := home.RunsDir(homeDir)
+	path := schedulerLockPath(stateRoot, os.Getpid())
+
+	var calls []string
+	var mu sync.Mutex
+	inner := fakeSchedulerSpawner(t, stateRoot, nil, &calls, &mu)
+	var held lock.Info
+	var ok bool
+	spawn := func(ctx context.Context, args []string, o, e *linePrefixWriter) (Waiter, error) {
+		held, ok = lock.Probe(path)
+		return inner(ctx, args, o, e)
+	}
+	_, err := Run(Options{
+		Next: true, Home: homeDir, StateRoot: stateRoot,
+		Stdout: io.Discard, Stderr: io.Discard, Stdin: strings.NewReader(""), Spawn: spawn,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok || held.Label != "next" || held.PID != os.Getpid() {
+		t.Fatalf("lock during run: ok=%v info=%+v", ok, held)
+	}
+	if _, err := os.Lstat(path); err == nil {
+		t.Fatal("scheduler lock still present after return")
+	}
+}
+
+func TestRunningSpecsAndSchedulers(t *testing.T) {
+	stateRoot := t.TempDir()
+	if got := RunningSpecs(stateRoot); len(got) != 0 {
+		t.Fatalf("empty root: %v", got)
+	}
+	if _, err := os.Lstat(filepath.Join(stateRoot, ".locks")); err == nil {
+		t.Fatal("read-only helpers created .locks")
+	}
+	a, err := lock.TryAcquire(specLockPath(stateRoot, "alpha"), "alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Release()
+	b, err := lock.TryAcquire(specLockPath(stateRoot, "beta"), "beta")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.Release()
+	s, err := lock.TryAcquire(schedulerLockPath(stateRoot, os.Getpid()), "next")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Release()
+	// stale: a reaped child's pid
+	c := exec.Command("true")
+	if err := c.Run(); err != nil {
+		t.Fatal(err)
+	}
+	stale := fmt.Sprintf("%d\ngamma\n%s\n0\nabc\n", c.Process.Pid, time.Now().Format(time.RFC3339Nano))
+	if err := os.WriteFile(specLockPath(stateRoot, "gamma"), []byte(stale), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(schedulerLockPath(stateRoot, c.Process.Pid), []byte(stale), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	specs := RunningSpecs(stateRoot)
+	if len(specs) != 1 || specs["alpha"].PID != os.Getpid() {
+		t.Fatalf("specs = %v", specs)
+	}
+	sch := RunningSchedulers(stateRoot)
+	if len(sch) != 1 || sch[0].PID != os.Getpid() || sch[0].Label != "next" {
+		t.Fatalf("schedulers = %v", sch)
 	}
 }

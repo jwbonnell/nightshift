@@ -11,6 +11,8 @@ import (
 	"sync"
 	"syscall"
 	"text/tabwriter"
+
+	"github.com/jwbonnell/nightshift/internal/lock"
 )
 
 // Waiter is the subset of *exec.Cmd the --jobs scheduler needs from an
@@ -138,6 +140,13 @@ const schedulerInterruptMessageFmt = "nightshift: interrupt received — stoppin
 // goroutine, strictly before the os.Exit call — no race at all.
 func runJobs(opts Options, limit int, capSrc string, jobs int) (Status, error) {
 	_ = capSrc
+	pid := os.Getpid()
+	schedLock, err := lock.TryAcquire(schedulerLockPath(opts.StateRoot, pid), "next")
+	if err != nil {
+		return StatusError, err
+	}
+	defer schedLock.Release()
+	defer os.Remove(schedulerStopPath(opts.StateRoot, pid))
 	spawn := opts.Spawn
 	if spawn == nil {
 		spawn = defaultSpawner

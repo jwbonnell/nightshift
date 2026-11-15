@@ -4,11 +4,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -28,6 +30,74 @@ func stopRequestPath(stateRoot, slug string) string {
 
 // StopRequestPath is the exported form for the stop command.
 func StopRequestPath(stateRoot, slug string) string { return stopRequestPath(stateRoot, slug) }
+
+// schedulerLockPath is the lock a --next scheduler holds for its lifetime.
+func schedulerLockPath(stateRoot string, pid int) string {
+	return filepath.Join(stateRoot, ".locks", fmt.Sprintf("next-%d.lock", pid))
+}
+
+// schedulerStopPath is the stop marker for the scheduler with this pid.
+func schedulerStopPath(stateRoot string, pid int) string {
+	return filepath.Join(stateRoot, ".locks", fmt.Sprintf("next-%d.stop", pid))
+}
+
+// SchedulerStopPath is the exported form for the stop command.
+func SchedulerStopPath(stateRoot string, pid int) string { return schedulerStopPath(stateRoot, pid) }
+
+// heldLocks probes every <prefix>*.lock under <stateRoot>/.locks and returns
+// name-without-prefix/suffix -> holder for those still held. Read-only.
+func heldLocks(stateRoot, prefix string) map[string]lock.Info {
+	out := map[string]lock.Info{}
+	entries, err := os.ReadDir(filepath.Join(stateRoot, ".locks"))
+	if err != nil {
+		return out
+	}
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, ".lock") {
+			continue
+		}
+		if info, held := lock.Probe(filepath.Join(stateRoot, ".locks", name)); held {
+			out[strings.TrimSuffix(strings.TrimPrefix(name, prefix), ".lock")] = info
+		}
+	}
+	return out
+}
+
+// RunningSchedulers lists live --next schedulers, sorted by pid.
+func RunningSchedulers(stateRoot string) []lock.Info {
+	var out []lock.Info
+	for _, info := range heldLocks(stateRoot, "next-") {
+		out = append(out, info)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].PID < out[j].PID })
+	return out
+}
+
+// RunningSpecs maps slug -> holder for every spec lock held by a live process.
+func RunningSpecs(stateRoot string) map[string]lock.Info {
+	return heldLocks(stateRoot, "spec-")
+}
+
+// RunSummary is the slice of run.json the stop command needs.
+type RunSummary struct {
+	Status       string
+	Iterations   int
+	WaitingUntil string
+}
+
+// ReadRunSummary reads <stateRoot>/<slug>/run.json; ok is false if absent or bad.
+func ReadRunSummary(stateRoot, slug string) (RunSummary, bool) {
+	b, err := os.ReadFile(filepath.Join(stateRoot, slug, "run.json"))
+	if err != nil {
+		return RunSummary{}, false
+	}
+	var st runState
+	if err := json.Unmarshal(b, &st); err != nil {
+		return RunSummary{}, false
+	}
+	return RunSummary{Status: st.Status, Iterations: st.Iterations, WaitingUntil: st.WaitingUntil}, true
+}
 
 func slotLockPath(stateRoot string, n int) string {
 	return filepath.Join(stateRoot, ".locks", fmt.Sprintf("slot-%d.lock", n))
@@ -116,7 +186,7 @@ func printHeldLocks(w io.Writer, stateRoot string) {
 			continue
 		}
 		name := e.Name()
-		if (!strings.HasPrefix(name, "spec-") && !strings.HasPrefix(name, "slot-")) || !strings.HasSuffix(name, ".lock") {
+		if (!strings.HasPrefix(name, "spec-") && !strings.HasPrefix(name, "slot-") && !strings.HasPrefix(name, "next-")) || !strings.HasSuffix(name, ".lock") {
 			continue
 		}
 		info, held := lock.Probe(filepath.Join(stateRoot, ".locks", name))
