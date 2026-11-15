@@ -76,6 +76,8 @@ usage:
   nightshift run --next [-d] [flags]     run the oldest eligible ready spec
   nightshift status [--all | --since <dur> | --done N] [--repo <name>] [-w [N]] | <slug>
                                         list every spec, or show one run in detail
+  nightshift stop <slug>... [--after-iter] [--timeout DUR] [--force] | --all
+                                        stop a running spec (interrupted, resumable)
   nightshift logs [<slug>] [-f] [--agent [--raw] [--iter N]] [--verify N] [-n N]
                                         show or follow a run's runner.log / agent activity
   nightshift pr <url>|<repo> <n> [flags] pre-review one PR/MR (nightshift pr -h for flags)
@@ -121,6 +123,8 @@ func dispatch(args []string, stdout, stderr io.Writer, stdin io.Reader) int {
 		return cmdRun(args[1:], stdout, stderr, stdin)
 	case "status":
 		return cmdStatus(args[1:], stdout, stderr)
+	case "stop":
+		return cmdStop(args[1:], stdout, stderr)
 	case "logs":
 		return cmdLogs(args[1:], stdout, stderr)
 	case "pr":

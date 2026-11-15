@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -29,6 +30,9 @@ func TestMain(m *testing.M) {
 	watchSleep = func(context.Context, time.Duration) error { return context.Canceled }
 	execFn = func(argv0 string, argv, envv []string) error {
 		panic(fmt.Sprintf("execFn must be overridden per-test; got argv0=%s argv=%v", argv0, argv))
+	}
+	signalFn = func(pid int, sig syscall.Signal) error {
+		panic(fmt.Sprintf("signalFn must be overridden per-test; got pid=%d sig=%v", pid, sig))
 	}
 	os.Exit(m.Run())
 }
