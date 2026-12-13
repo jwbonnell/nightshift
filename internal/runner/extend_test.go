@@ -291,3 +291,86 @@ func TestExtendRateLimitedGrantNotCounted(t *testing.T) {
 		t.Fatalf("result note has extended:\n%s", body)
 	}
 }
+
+const handBackGrantLine = "past max_iter — granting extra iteration 1 of 2 (last iteration handed back review findings)"
+
+// handBackAtCapAgent commits on iteration 1 and touches .spec-complete with
+// no new commit on iteration 2 (the cap), so only the hand-back can earn
+// an extension.
+func handBackAtCapAgent(t *testing.T) func(ctx context.Context, iter int, dir string) error {
+	return func(ctx context.Context, iter int, dir string) error {
+		if iter == 1 {
+			commitIter(t, dir, iter)
+		}
+		if iter == 2 {
+			touchComplete(t, dir)
+		}
+		return nil
+	}
+}
+
+func TestHandBackAtCapEarnsExtension(t *testing.T) {
+	sb := newStubSandbox()
+	sb.agent = handBackAtCapAgent(t)
+	sb.verify = alwaysGreenVerify
+	rv := &seqReviewer{texts: []string{handBackRejectText}}
+	r := newExtendRun(t, "max_iter: 2\nextend_iter: 2\nreview: true\nreview_rounds: 2\n", Options{Reviewer: rv}, sb)
+
+	status := r.loop()
+	if status != StatusCapped {
+		t.Fatalf("status = %v, want capped after the idle extra iteration", status)
+	}
+	if r.st.Iterations != 3 || r.extended != 1 {
+		t.Fatalf("iterations=%d extended=%d, want 3 and 1", r.st.Iterations, r.extended)
+	}
+	progress, _ := os.ReadFile(r.progressPath())
+	if !strings.Contains(string(progress), handBackGrantLine) {
+		t.Fatalf("PROGRESS.md missing %q:\n%s", handBackGrantLine, progress)
+	}
+	if !strings.Contains(runLogOf(t, r), handBackGrantLine) {
+		t.Fatalf("runner.log missing %q", handBackGrantLine)
+	}
+}
+
+func TestGateHandBackAtCapEarnsExtension(t *testing.T) {
+	sb := newStubSandbox()
+	sb.agent = handBackAtCapAgent(t)
+	sb.verify = alwaysGreenVerify
+	fv := &fakeGateVerifier{fn: func(n int, dir, cmd string) (string, error) { return "bad\n", exit3() }}
+	r := newExtendRun(t, "accept: ./accept.sh\nmax_iter: 2\nextend_iter: 2\n", Options{GateVerifier: fv}, sb)
+
+	status := r.loop()
+	if status != StatusCapped {
+		t.Fatalf("status = %v, want capped after the idle extra iteration", status)
+	}
+	if r.st.Iterations != 3 || r.extended != 1 {
+		t.Fatalf("iterations=%d extended=%d, want 3 and 1", r.st.Iterations, r.extended)
+	}
+	progress, _ := os.ReadFile(r.progressPath())
+	if !strings.Contains(string(progress), handBackGrantLine) {
+		t.Fatalf("PROGRESS.md missing %q:\n%s", handBackGrantLine, progress)
+	}
+}
+
+func TestHandBackAtCapNoExtensionsLeft(t *testing.T) {
+	sb := newStubSandbox()
+	sb.agent = handBackAtCapAgent(t)
+	sb.verify = alwaysGreenVerify
+	rv := &seqReviewer{texts: []string{handBackRejectText}}
+	r := newExtendRun(t, "max_iter: 2\nextend_iter: 1\nreview: true\nreview_rounds: 2\n", Options{Reviewer: rv}, sb)
+	// Every extension is already used when the hand-back lands.
+	status := r.loop()
+	if status != StatusCapped {
+		t.Fatalf("status = %v, want capped", status)
+	}
+	// extend_iter: 1 grants once; the idle extra iteration then caps for good.
+	if r.extended != 1 {
+		t.Fatalf("extended = %d, want 1", r.extended)
+	}
+	if _, err := r.finish(status); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.scaffoldRead(r.reviewPath()); got != handBackReviewMD {
+		t.Fatalf("REVIEW.md = %q, want it kept", got)
+	}
+}

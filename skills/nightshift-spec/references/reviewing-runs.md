@@ -26,7 +26,8 @@ Read these first, all under `~/.nightshift/`:
 - **blocked:** read QUESTION.md. Answer it by editing the spec, which changes its hash so
   the next run plans again and clears the stale question.
 - **capped:** if it was still landing green commits, re-run it. `extend_iter` should
-  normally prevent this.
+  normally prevent this. A run that capped after a hand-back keeps REVIEW.md;
+  just re-run it.
 - **(checks failed) in the notification:** read the `Post-run checks` block. A FAIL there
   doesn't mean the work failed.
 

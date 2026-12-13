@@ -252,7 +252,11 @@ least one commit. Extensions count in `iterations` like any other, and every
 other stop (red streak, stall, blocked, complete, interrupt, `--until`,
 usage limit) still wins. Each grant is logged in `runner.log` and appended to
 `PROGRESS.md`, and recorded as `extended=N` in history and `extended: N` in
-the result note. A run that stops earning ends `capped` as before.
+the result note. A run that stops earning ends `capped` as before. An
+iteration whose `.spec-complete` was handed back (a review round or an
+acceptance gate) also earns the next extension even with no new commit, since
+the hand-back is new work; its grant line reads `(last iteration handed back
+review findings)` instead of `(last iteration was green with a new commit)`.
 
 `-d` / `--detach` starts the run as a background process and returns. The
 parent re-executes itself with the same arguments and `NIGHTSHIFT_DETACHED=1`
@@ -1357,7 +1361,8 @@ Then:
   `.spec-complete`, and appends a line to `PROGRESS.md` — then the loop
   continues into another iteration, exactly as if the agent hadn't
   finished yet. The iterations spent fixing count toward `max_iter` and
-  the no-progress/stall rules like any other iteration.
+  the no-progress/stall rules like any other iteration. A hand-back at the
+  cap earns an extra iteration while `extend_iter` allows.
 - **Blocking items, but hand-backs are used up**: the run still finishes
   `complete` (there is no new status for this), but with this round's
   `reject` verdict — which, as above, makes the desktop notification
@@ -1385,7 +1390,8 @@ Fix each item below, then note its id in PROGRESS.md and touch .spec-complete ag
 It's a scaffold file — read/written the same symlink-safe way as
 `PROGRESS.md`/`QUESTION.md`/`.spec-complete`, flagged by the post-run
 `scaffold` check if a commit ever touches it, and deleted by `finish`
-regardless of how the run ends. The result note's `## Review` section
+when the run completes. Any other ending keeps it in the clone, the result
+note says a hand-back is pending, and a resume picks it up. The result note's `## Review` section
 lists every round that ran, oldest first: `round <r>: <verdict> —
 <note path>`.
 

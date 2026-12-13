@@ -145,6 +145,10 @@ func (r *run) resultBody(status Status) string {
 			st.Branch, sp.Repo, r.pendingSyncRef(), r.pendingSyncRef(), st.Branch)
 	}
 
+	if status != StatusComplete && r.scaffoldExists(r.reviewPath()) {
+		b.WriteString("Pending hand-back: REVIEW.md is still in the clone — resume to act on it.\n\n")
+	}
+
 	fmt.Fprintf(&b, "# Spec run: %s — %s\n\n", sp.Slug, status)
 
 	if status == StatusBlocked {
@@ -331,6 +335,9 @@ func (r *run) notify(status Status) {
 // notifies. Its own error return is about finishing itself (e.g. a failed
 // write); the run's substantive failure (if any) stays in r.err.
 func (r *run) finish(status Status) (Status, error) {
+	// Decided before finalizeSync: approved work whose copy-back failed
+	// still completed, so its hand-back is spent.
+	completed := status == StatusComplete
 	status = r.finalizeSync(status)
 	r.st.Status = string(status)
 	entry := r.opts.clockFn()().Format("2006-01-02 15:04") + " " + string(status)
@@ -345,7 +352,11 @@ func (r *run) finish(status Status) (Status, error) {
 
 	r.prChecks = r.postRunChecks()
 
-	r.scaffoldRemove(r.reviewPath())
+	if completed {
+		r.scaffoldRemove(r.reviewPath())
+	} else if r.scaffoldExists(r.reviewPath()) {
+		r.logf("finish: kept REVIEW.md (status %s; the hand-back is still pending)", status)
+	}
 	if r.spec.Review && status == StatusComplete && len(r.reviewRounds) == 0 {
 		r.runAutoReview()
 	}

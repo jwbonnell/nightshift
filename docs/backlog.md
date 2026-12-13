@@ -18,6 +18,7 @@ When a spec fixes one, remove it.
 | nightshift-followups | opencode `Transient` uses Parse's decision; bash completion handles `:`/`=`; gates cut off by `--until` are `timed out`/`not run`, not `fail`; `lint` completion case dedupe |
 | nightshift-status-watch | `status -w [N]` redraws the table every N seconds (default 2, 1–3600) like `watch`; one write per frame on a terminal, no escapes when piped; Ctrl+C exits 0 |
 | nightshift-status-hide-done | `status` hides done rows by default; footer `+N done (--done N, --since <dur> or --all to show)`; `--done N`/`--since`/`--all` unchanged |
+| nightshift-handback-survives | REVIEW.md is kept unless the run completes (with a pending line in the result note), and a hand-back at the cap earns an extension |
 | (by hand) | `newTestRun` resolves the limit config, so the rate-limit test no longer hangs between 8pm and 2am Eastern |
 | nightshift-opencode-nested-errors | opencode nested error events (message/status/isRetryable) read and retried correctly; every planner code edit, committed or not, logged to runner.log and PROGRESS.md |
 | nightshift-detach-stop | `run -d`/`--detach` runs in the background with a log under `runs/.detached/`; `nightshift stop <slug>... \| --all` with `--after-iter`, `--timeout`, `--force`; stop-request markers; `--next` schedulers hold a lock |
@@ -105,6 +106,11 @@ When a spec fixes one, remove it.
   stop mid-plan. Plan with `opus`.
 - A test that depends on the wall clock can pass all day and fail every night. Inject the
   clock and the sleeper, and resolve settings the same way `Run` does.
+
+## Handback-survives leftovers (2026-12-13)
+
+- `runSummaryLine`'s capped+extended sentence ("granted while it kept landing green
+  commits") is slightly inaccurate when an extension came from a hand-back.
 
 ## Skills
 

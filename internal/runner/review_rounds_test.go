@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jwbonnell/nightshift/internal/gitx"
 	"github.com/jwbonnell/nightshift/internal/home"
 )
 
@@ -112,6 +113,9 @@ func TestFixRoundHandsBack(t *testing.T) {
 	}
 	if r.scaffoldExists(r.reviewPath()) {
 		t.Fatalf("REVIEW.md should have been deleted by finish")
+	}
+	if strings.Contains(r.resultBody(finalStatus), "Pending hand-back") {
+		t.Fatalf("completed run's result body has a pending line")
 	}
 
 	body := r.resultBody(finalStatus)
@@ -391,5 +395,149 @@ func TestRoundsZeroUnchanged(t *testing.T) {
 	}
 	if !strings.HasSuffix(nr.msg, " · review: approve") {
 		t.Fatalf("notification missing review suffix: %q", nr.msg)
+	}
+}
+
+const handBackRejectText = "VERDICT: reject\nSUMMARY: still missing the thing.\n\n" +
+	"## Acceptance criteria\n- [unmet] Does the thing\n\n## Findings\n- none\n"
+
+const handBackReviewMD = "# Review round 1 — blocking findings\n\n" +
+	"Fix each item below, then note its id in PROGRESS.md and touch .spec-complete again.\n\n" +
+	"- **G1.1** (general) Does the thing\n"
+
+const pendingHandBackLine = "Pending hand-back: REVIEW.md is still in the clone — resume to act on it."
+
+func runLogOf(t *testing.T, r *run) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(r.dir, "runner.log"))
+	if err != nil {
+		t.Fatalf("read runner.log: %v", err)
+	}
+	return string(data)
+}
+
+// TestHandBackKeptWhenCapped: a hand-back on the last allowed iteration with
+// no extensions ends capped, and finish must keep REVIEW.md.
+func TestHandBackKeptWhenCapped(t *testing.T) {
+	sb := newStubSandbox()
+	sb.agent = func(ctx context.Context, iter int, dir string) error {
+		commitIter(t, dir, iter)
+		if iter == 2 {
+			touchComplete(t, dir)
+		}
+		return nil
+	}
+	sb.verify = alwaysGreenVerify
+	rv := &seqReviewer{texts: []string{handBackRejectText}}
+	r := newExtendRun(t, "max_iter: 2\nextend_iter: 0\nreview: true\nreview_rounds: 2\n", Options{Reviewer: rv}, sb)
+
+	status := r.loop()
+	if status != StatusCapped {
+		t.Fatalf("status = %v, want capped", status)
+	}
+	if final, err := r.finish(status); err != nil || final != StatusCapped {
+		t.Fatalf("finish: status=%v err=%v", final, err)
+	}
+	if got := r.scaffoldRead(r.reviewPath()); got != handBackReviewMD {
+		t.Fatalf("REVIEW.md = %q, want %q", got, handBackReviewMD)
+	}
+	if log := runLogOf(t, r); !strings.Contains(log, "finish: kept REVIEW.md (status capped; the hand-back is still pending)") {
+		t.Fatalf("runner.log missing kept line:\n%s", log)
+	}
+	if body := r.resultBody(StatusCapped); !strings.Contains(body, pendingHandBackLine) {
+		t.Fatalf("result body missing pending line:\n%s", body)
+	}
+}
+
+// TestHandBackKeptWhenBlocked: the agent asks a question right after a
+// hand-back; the blocked run keeps REVIEW.md.
+func TestHandBackKeptWhenBlocked(t *testing.T) {
+	sb := newStubSandbox()
+	sb.agent = func(ctx context.Context, iter int, dir string) error {
+		switch iter {
+		case 1:
+			commitIter(t, dir, iter)
+			touchComplete(t, dir)
+		case 2:
+			writeQuestion(t, dir, "which way?")
+		}
+		return nil
+	}
+	sb.verify = alwaysGreenVerify
+	rv := &seqReviewer{texts: []string{handBackRejectText}}
+	r := newExtendRun(t, "max_iter: 5\nreview: true\nreview_rounds: 2\n", Options{Reviewer: rv}, sb)
+
+	status := r.loop()
+	if status != StatusBlocked {
+		t.Fatalf("status = %v, want blocked", status)
+	}
+	if final, err := r.finish(status); err != nil || final != StatusBlocked {
+		t.Fatalf("finish: status=%v err=%v", final, err)
+	}
+	if got := r.scaffoldRead(r.reviewPath()); got != handBackReviewMD {
+		t.Fatalf("REVIEW.md = %q, want %q", got, handBackReviewMD)
+	}
+	if log := runLogOf(t, r); !strings.Contains(log, "finish: kept REVIEW.md (status blocked;") {
+		t.Fatalf("runner.log missing kept line:\n%s", log)
+	}
+	if body := r.resultBody(StatusBlocked); !strings.Contains(body, pendingHandBackLine) {
+		t.Fatalf("result body missing pending line:\n%s", body)
+	}
+}
+
+// TestHandBackRemovedWhenSyncFails: approved work whose final sync fails
+// ends StatusError, but it completed, so REVIEW.md is still removed.
+func TestHandBackRemovedWhenSyncFails(t *testing.T) {
+	repo := newSourceRepo(t)
+	orphanDir := t.TempDir()
+	mustGit(t, orphanDir, "init", "-q", "-b", "main")
+	mustGit(t, orphanDir, "config", "user.email", "a@b.c")
+	mustGit(t, orphanDir, "config", "user.name", "a")
+	if err := os.WriteFile(filepath.Join(orphanDir, "other.txt"), []byte("x"), 0o644); err != nil {
+		t.Fatalf("write other.txt: %v", err)
+	}
+	mustGit(t, orphanDir, "add", "-A")
+	mustGit(t, orphanDir, "commit", "-q", "-m", "unrelated")
+	orphanSHA := mustGit(t, orphanDir, "rev-parse", "HEAD")
+	if out, err := gitx.RunRetry(repo, "fetch", orphanDir, "HEAD"); err != nil {
+		t.Fatalf("fetch orphan: %v: %s", err, out)
+	}
+	if out, err := gitx.Run(repo, "update-ref", "refs/heads/spec/demo", orphanSHA); err != nil {
+		t.Fatalf("plant conflicting ref: %v: %s", err, out)
+	}
+
+	sb := newStubSandbox()
+	sb.agent = func(ctx context.Context, iter int, dir string) error {
+		if iter == 2 {
+			commitIter(t, dir, iter)
+		}
+		if iter >= 2 {
+			touchComplete(t, dir)
+		}
+		return nil
+	}
+	sb.verify = alwaysGreenVerify
+	rv := &seqReviewer{texts: []string{handBackRejectText, "VERDICT: approve\nSUMMARY: ok.\n"}}
+	r := newTestRun(t, repo, "review: true\nreview_rounds: 2\n", Options{Stdout: io.Discard, Notifier: noopNotifierForTest{}, Reviewer: rv}, sb)
+
+	status := r.loop()
+	if status != StatusComplete || !r.st.SyncOwed {
+		t.Fatalf("loop status = %v syncOwed=%v, want complete with SyncOwed", status, r.st.SyncOwed)
+	}
+	if !r.scaffoldExists(r.reviewPath()) {
+		t.Fatalf("REVIEW.md should exist before finish")
+	}
+	final, _ := r.finish(status)
+	if final != StatusError {
+		t.Fatalf("finish status = %v, want error", final)
+	}
+	if r.scaffoldExists(r.reviewPath()) {
+		t.Fatalf("REVIEW.md should have been removed: the run completed")
+	}
+	if body := r.resultBody(final); strings.Contains(body, "Pending hand-back") {
+		t.Fatalf("unexpected pending line:\n%s", body)
+	}
+	if log := runLogOf(t, r); strings.Contains(log, "finish: kept REVIEW.md") {
+		t.Fatalf("unexpected kept line:\n%s", log)
 	}
 }

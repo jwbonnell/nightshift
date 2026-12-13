@@ -539,3 +539,37 @@ func TestHoldoutSymlinkedSlugDir(t *testing.T) {
 		}
 	}
 }
+
+func TestGateHandBackKeptWhenCapped(t *testing.T) {
+	sb := newStubSandbox()
+	sb.agent = func(ctx context.Context, iter int, dir string) error {
+		commitIter(t, dir, iter)
+		if iter == 2 {
+			touchComplete(t, dir)
+		}
+		return nil
+	}
+	sb.verify = alwaysGreenVerify
+	fv := &fakeGateVerifier{fn: func(n int, dir, cmd string) (string, error) { return "bad\n", exit3() }}
+	r := newExtendRun(t, "accept: ./accept.sh\nmax_iter: 2\nextend_iter: 0\n", Options{GateVerifier: fv}, sb)
+
+	status := r.loop()
+	if status != StatusCapped {
+		t.Fatalf("status = %v, want capped", status)
+	}
+	if len(fv.calls) != 1 || r.st.GateHandbacks != 1 {
+		t.Fatalf("gate calls=%d handbacks=%d, want 1 and 1", len(fv.calls), r.st.GateHandbacks)
+	}
+	if _, err := r.finish(status); err != nil {
+		t.Fatal(err)
+	}
+	if got := r.scaffoldRead(r.reviewPath()); !strings.HasPrefix(got, "# Acceptance gate — failed\n") {
+		t.Fatalf("REVIEW.md = %q, want the gate hand-back kept", got)
+	}
+	if body := r.resultBody(StatusCapped); !strings.Contains(body, pendingHandBackLine) {
+		t.Fatalf("result body missing pending line:\n%s", body)
+	}
+	if log := runLogOf(t, r); !strings.Contains(log, "finish: kept REVIEW.md (status capped;") {
+		t.Fatalf("runner.log missing kept line:\n%s", log)
+	}
+}

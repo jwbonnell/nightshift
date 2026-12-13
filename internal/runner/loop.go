@@ -278,7 +278,7 @@ func (r *run) loop() Status {
 	redStreak, noProgress, session, charged, limitHits := 0, 0, 0, 0, 0
 
 	r.extended = 0
-	granted, earned := 0, false
+	granted, earned, handedBack := 0, false, false
 
 	for {
 		atCap := charged >= sp.MaxIter+granted
@@ -300,12 +300,16 @@ func (r *run) loop() Status {
 		if atCap {
 			granted++
 			r.extended = granted
-			msg := fmt.Sprintf("iter %d: past max_iter — granting extra iteration %d of %d (last iteration was green with a new commit)",
-				st.Iterations+1, granted, sp.ExtendIter)
+			why := "last iteration was green with a new commit"
+			if handedBack {
+				why = "last iteration handed back review findings"
+			}
+			msg := fmt.Sprintf("iter %d: past max_iter — granting extra iteration %d of %d (%s)",
+				st.Iterations+1, granted, sp.ExtendIter, why)
 			r.logf("%s", msg)
 			r.appendProgress(msg)
 		}
-		earned = false
+		earned, handedBack = false, false
 		session++
 		charged++
 		st.Iterations++
@@ -597,6 +601,7 @@ func (r *run) loop() Status {
 					}
 				}
 				r.gate = nil
+				handedBack = true
 				// Handed back: reviewRound already wrote REVIEW.md, removed
 				// .spec-complete, appended to PROGRESS.md and saved state.
 				// Fall through to the usual question/progress accounting
@@ -634,7 +639,7 @@ func (r *run) loop() Status {
 		if err != nil {
 			return r.fail(err)
 		}
-		earned = green && commitsAfter > commitsBefore
+		earned = (green && commitsAfter > commitsBefore) || handedBack
 		progressed := earned || progressAfter != progressBefore
 		if progressed {
 			noProgress = 0
