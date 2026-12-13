@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jwbonnell/nightshift/internal/home"
 	"github.com/jwbonnell/nightshift/internal/runner"
@@ -22,19 +23,41 @@ type mcpShowRunIn struct {
 	Slug string `json:"slug" jsonschema:"run slug"`
 }
 
-// mcpCap bounds one show_run section.
-func mcpCap(s string) string {
+// mcpCapHead bounds one show_run section, keeping its start.
+func mcpCapHead(s string) string {
 	if len(s) <= mcpSectionCap {
 		return s
 	}
-	return s[:mcpSectionCap] + fmt.Sprintf("\n[truncated: %d bytes omitted]", len(s)-mcpSectionCap)
+	cut := mcpSectionCap
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut] + fmt.Sprintf("\n[truncated: %d bytes omitted]", len(s)-cut)
 }
 
-func mcpSection(sb *strings.Builder, title, body string) {
+// mcpCapTail bounds text whose newest part is at the end, keeping the end
+// and starting on a whole line when it can.
+func mcpCapTail(s string) string {
+	if len(s) <= mcpSectionCap {
+		return s
+	}
+	start := len(s) - mcpSectionCap
+	for start < len(s) && !utf8.RuneStart(s[start]) {
+		start++
+	}
+	if s[start-1] != '\n' {
+		if i := strings.IndexByte(s[start:], '\n'); i >= 0 && start+i+1 < len(s) {
+			start += i + 1
+		}
+	}
+	return fmt.Sprintf("[truncated: %d bytes omitted from the start]\n", start) + s[start:]
+}
+
+func mcpSection(sb *strings.Builder, title, body string, capf func(string) string) {
 	if strings.TrimSpace(body) == "" {
 		body = "(none)"
 	}
-	fmt.Fprintf(sb, "## %s\n%s\n\n", title, mcpCap(body))
+	fmt.Fprintf(sb, "## %s\n%s\n\n", title, capf(body))
 }
 
 func mcpShowRun(ctx context.Context, env *mcpEnv, in mcpShowRunIn) (string, error) {
@@ -63,16 +86,16 @@ func mcpShowRun(ctx context.Context, env *mcpEnv, in mcpShowRunIn) (string, erro
 	results := home.ResultsDir(env.home)
 
 	var sb strings.Builder
-	mcpSection(&sb, "run.json", scaffold(filepath.Join(stateRoot, in.Slug, "run.json")))
+	mcpSection(&sb, "run.json", scaffold(filepath.Join(stateRoot, in.Slug, "run.json")), mcpCapHead)
 	next := ""
 	if _, err := os.Stat(filepath.Join(stateRoot, in.Slug, "run.json")); err == nil {
 		next = runner.NextStep(env.home, stateRoot, in.Slug, runner.Status(runner.RunStatus(stateRoot, in.Slug)))
 	}
-	mcpSection(&sb, "next", next)
-	mcpSection(&sb, "PROGRESS.md", scaffold(filepath.Join(clone, "PROGRESS.md")))
-	mcpSection(&sb, "QUESTION.md", scaffold(filepath.Join(clone, "QUESTION.md")))
-	mcpSection(&sb, "result note", note(runner.LatestResultNote(results, in.Slug)))
-	mcpSection(&sb, "review note", note(runner.LatestReviewNote(results, in.Slug)))
+	mcpSection(&sb, "next", next, mcpCapHead)
+	mcpSection(&sb, "PROGRESS.md", scaffold(filepath.Join(clone, "PROGRESS.md")), mcpCapTail)
+	mcpSection(&sb, "QUESTION.md", scaffold(filepath.Join(clone, "QUESTION.md")), mcpCapHead)
+	mcpSection(&sb, "result note", note(runner.LatestResultNote(results, in.Slug)), mcpCapHead)
+	mcpSection(&sb, "review note", note(runner.LatestReviewNote(results, in.Slug)), mcpCapHead)
 	return sb.String(), nil
 }
 
@@ -118,5 +141,5 @@ func mcpLogs(ctx context.Context, env *mcpEnv, in mcpLogsIn) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return mcpCap(buf.String()), nil
+	return mcpCapTail(buf.String()), nil
 }

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -312,7 +313,11 @@ func TestMCPShowRun(t *testing.T) {
 	if err := os.MkdirAll(clone, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	big := strings.Repeat("p", 70<<10)
+	var bigB strings.Builder
+	for i := 0; bigB.Len() < 70<<10; i++ {
+		fmt.Fprintf(&bigB, "progress line %05d\n", i)
+	}
+	big := bigB.String()
 	if err := os.WriteFile(filepath.Join(clone, "PROGRESS.md"), []byte(big), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -336,10 +341,17 @@ func TestMCPShowRun(t *testing.T) {
 		t.Fatal(out)
 	}
 	for _, want := range []string{"## run.json", "## next", "## PROGRESS.md", "## QUESTION.md", "## result note", "## review note",
-		"RESULTBODY", "REVIEWBODY", "nightshift run run-a", fmt.Sprintf("[truncated: %d bytes omitted]", 70<<10-mcpSectionCap)} {
+		"RESULTBODY", "REVIEWBODY", "nightshift run run-a"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("missing %q in:\n%.600s", want, out)
 		}
+	}
+	lastLine := strings.TrimSuffix(big[strings.LastIndex(strings.TrimSuffix(big, "\n"), "\n")+1:], "\n")
+	if !strings.Contains(out, "\n"+lastLine+"\n\n\n## QUESTION.md") {
+		t.Errorf("PROGRESS.md section should end with its last line")
+	}
+	if i := strings.Index(out, "[truncated: "); i < 0 || !strings.Contains(out[i:], " bytes omitted from the start]\nprogress line ") {
+		t.Errorf("missing from-the-start marker")
 	}
 	if strings.Contains(out, "TOPSECRET") {
 		t.Fatal("symlinked QUESTION.md was followed")
@@ -374,6 +386,20 @@ func TestMCPLogsNeverFollows(t *testing.T) {
 	}
 	if n := strings.Count(out, "INFO line"); n != mcpLogsMax {
 		t.Errorf("got %d lines, want %d", n, mcpLogsMax)
+	}
+	var wide []string
+	for i := 0; i < 2000; i++ {
+		wide = append(wide, fmt.Sprintf("INFO wide %04d %s", i, strings.Repeat("x", 85)))
+	}
+	if err := os.WriteFile(filepath.Join(home.RunsDir(h), "run-a", "runner.log"), []byte(strings.Join(wide, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, isErr = mcpCall(t, cs, "logs", map[string]any{"slug": "run-a", "lines": 2000})
+	if isErr || !strings.Contains(out, "INFO wide 1999 ") {
+		t.Errorf("wide log lost its newest line (err=%v)", isErr)
+	}
+	if err := os.WriteFile(filepath.Join(home.RunsDir(h), "run-a", "runner.log"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
 	}
 	out, _ = mcpCall(t, cs, "logs", map[string]any{"slug": "run-a"})
 	if n := strings.Count(out, "INFO line"); n != mcpLogsDefault {
@@ -734,5 +760,48 @@ func TestMCPDocsTable(t *testing.T) {
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
 		t.Fatalf("docs table tools %v != registry %v", got, want)
+	}
+}
+
+func TestMCPCapHeadTail(t *testing.T) {
+	if mcpCapHead("abc") != "abc" || mcpCapTail("abc") != "abc" {
+		t.Fatal("under the cap must be unchanged")
+	}
+	s := strings.Repeat("x", mcpSectionCap+10)
+	if got, want := mcpCapHead(s), s[:mcpSectionCap]+"\n[truncated: 10 bytes omitted]"; got != want {
+		t.Errorf("head marker wrong")
+	}
+	// One long line: no newline to cut at, so the tail keeps exactly the cap.
+	if got, want := mcpCapTail(s), "[truncated: 10 bytes omitted from the start]\n"+s[10:]; got != want {
+		t.Errorf("tail marker wrong")
+	}
+	// Multi-byte characters across both cuts.
+	m := "€" + strings.Repeat("é", mcpSectionCap)
+	h := mcpCapHead(m)
+	if !utf8.ValidString(h) {
+		t.Error("head split a rune")
+	}
+	var n int
+	i := strings.LastIndex(h, "\n[truncated")
+	if _, err := fmt.Sscanf(h[i+1:], "[truncated: %d bytes omitted]", &n); err != nil || n != len(m)-i {
+		t.Errorf("head N wrong: %d", n)
+	}
+	if !utf8.ValidString(mcpCapTail(m)) {
+		t.Error("tail split a rune")
+	}
+	var b strings.Builder
+	for i := 0; b.Len() < mcpSectionCap+500; i++ {
+		fmt.Fprintf(&b, "line %06d\n", i)
+	}
+	in := b.String()
+	out := mcpCapTail(in)
+	j := strings.Index(out, "\n")
+	marker, body := out[:j], out[j+1:]
+	var dropped int
+	if _, err := fmt.Sscanf(marker, "[truncated: %d bytes omitted from the start]", &dropped); err != nil {
+		t.Fatal(err)
+	}
+	if in[dropped-1] != '\n' || in[dropped:] != body {
+		t.Errorf("tail must start on a line boundary with exact N")
 	}
 }
