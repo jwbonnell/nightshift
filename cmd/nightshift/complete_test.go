@@ -60,7 +60,7 @@ func lines(s ...string) string {
 func TestCompleteSubcommands(t *testing.T) {
 	completeHome(t)
 	got := complete(t, "")
-	want := lines("init", "new", "refine", "ready", "lint", "done", "run", "status", "stop", "logs", "pr", "review", "version", "completion")
+	want := lines("init", "new", "refine", "ready", "lint", "done", "run", "status", "stop", "logs", "pr", "review", "guide", "version", "completion")
 	if got != want {
 		t.Errorf("got %q want %q", got, want)
 	}

@@ -50,6 +50,7 @@ var completionCommands = []completionCmd{
 	{name: "pr", flags: []string{"pending", "force", "include-drafts", "dry-run", "list", "limit=",
 		"model=", "max-turns=", "timeout=", "max-lines=", "forge="}},
 	{name: "review", flags: []string{"model=", "lens="}, slugs: slugsRuns},
+	{name: "guide"},
 	{name: "version"},
 	{name: "completion", slugs: slugsBashWord},
 }

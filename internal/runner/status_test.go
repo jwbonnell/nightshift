@@ -254,6 +254,7 @@ func TestStatusDetail(t *testing.T) {
 		"branch: spec/demo",
 		"base_ref: main",
 		"status: complete",
+		"next: read the result and review notes, merge spec/demo and push, then: nightshift done demo",
 		"state dir: " + filepath.Join(stateRoot, "demo"),
 		"clone: " + filepath.Join(stateRoot, "demo", "repo"),
 		"runner log: " + filepath.Join(stateRoot, "demo", "runner.log"),
@@ -1011,5 +1012,90 @@ func TestStatusDefaultNoDoneNoFooter(t *testing.T) {
 		if strings.Contains(out, bad) {
 			t.Fatalf("unexpected %q:\n%s", bad, out)
 		}
+	}
+}
+
+func TestNextStepTable(t *testing.T) {
+	homeDir := t.TempDir()
+	stateRoot := home.RunsDir(homeDir)
+	for _, d := range []string{home.DraftDir(homeDir), home.ReadyDir(homeDir)} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	readyPath := filepath.Join(home.ReadyDir(homeDir), "demo.md")
+	draftPath := filepath.Join(home.DraftDir(homeDir), "drafty.md")
+	for _, p := range []string{readyPath, draftPath} {
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runDir := filepath.Join(stateRoot, "demo")
+	question := filepath.Join(CloneDir(stateRoot, "demo"), "QUESTION.md")
+
+	cases := []struct {
+		slug   string
+		status Status
+		want   string
+	}{
+		{"demo", StatusPlanned, "nightshift run demo, or leave it for run --next"},
+		{"demo", StatusBlocked, "answer " + question + " by editing " + readyPath + ", then: nightshift run demo --plan-only"},
+		{"drafty", StatusBlocked, "answer " + filepath.Join(CloneDir(stateRoot, "drafty"), "QUESTION.md") + " by editing " + draftPath + ", then: nightshift run drafty --plan-only"},
+		{"demo", StatusComplete, "read the result and review notes, merge spec/demo and push, then: nightshift done demo"},
+		{"demo", StatusRed, "read " + filepath.Join(runDir, "attempts") + "/ for the failing verify, fix the cause, then: nightshift run demo (add --fresh if main moved)"},
+		{"demo", StatusStalled, "read " + filepath.Join(runDir, "runner.log") + " for why iterations made no progress, edit the spec, then: nightshift run demo"},
+		{"demo", StatusError, "read " + filepath.Join(runDir, "runner.log") + ", fix the cause, then: nightshift run demo"},
+		{"demo", StatusCapped, "nightshift run demo to resume"},
+		{"demo", StatusInterrupted, "nightshift run demo to resume"},
+		{"demo", StatusWindowClosed, "nightshift run demo to resume"},
+		{"demo", StatusRateLimited, "nightshift run demo to resume"},
+		{"demo", StatusBusy, ""},
+		{"demo", Status("done"), ""},
+		{"demo", Status("new"), ""},
+	}
+	for _, c := range cases {
+		if got := NextStep(homeDir, stateRoot, c.slug, c.status); got != c.want {
+			t.Errorf("%s/%s: got %q, want %q", c.slug, c.status, got, c.want)
+		}
+	}
+
+	l, err := lock.TryAcquire(specLockPath(stateRoot, "demo"), "demo")
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	defer l.Release()
+	if got, want := NextStep(homeDir, stateRoot, "demo", StatusBlocked), "wait, or watch: nightshift logs demo -f"; got != want {
+		t.Errorf("running: got %q, want %q", got, want)
+	}
+}
+
+func TestStatusDetailNextLine(t *testing.T) {
+	homeDir := t.TempDir()
+	stateRoot := home.RunsDir(homeDir)
+	writeReadySpec(t, homeDir, "demo", "", "/src/alpha")
+	writeRunState(t, stateRoot, "demo", &runState{Slug: "demo", Status: "blocked", WaitingUntil: ""})
+
+	var buf bytes.Buffer
+	if err := PrintStatusDetail(&buf, homeDir, stateRoot, "demo"); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(buf.String(), "\n")
+	idx := -1
+	for i, l := range lines {
+		if l == "status: blocked" {
+			idx = i
+		}
+	}
+	if idx < 0 || !strings.HasPrefix(lines[idx+1], "next: answer ") {
+		t.Fatalf("next line not right after status:\n%s", buf.String())
+	}
+
+	writeRunState(t, stateRoot, "demo", &runState{Slug: "demo", Status: "busy"})
+	buf.Reset()
+	if err := PrintStatusDetail(&buf, homeDir, stateRoot, "demo"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(buf.String(), "next:") {
+		t.Fatalf("unlisted status printed next:\n%s", buf.String())
 	}
 }

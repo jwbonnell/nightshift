@@ -512,6 +512,9 @@ func PrintStatusDetail(w io.Writer, homeDir, stateRoot, slug string) error {
 	if st.WaitingUntil != "" {
 		fmt.Fprintf(w, "waiting_until: %s\n", st.WaitingUntil)
 	}
+	if next := NextStep(homeDir, stateRoot, slug, Status(status)); next != "" {
+		fmt.Fprintf(w, "next: %s\n", next)
+	}
 	fmt.Fprintf(w, "started: %s\n", st.Started)
 	fmt.Fprintf(w, "history: %v\n", st.History)
 
