@@ -85,6 +85,7 @@ usage:
   nightshift review <slug> [--model M] [--lens a,b]
                                         sandboxed Claude review of a run's work
   nightshift guide                      print the usage guide for AI assistants
+  nightshift mcp                        serve nightshift to an MCP client (Claude Desktop) over stdio
   nightshift completion bash            print a bash completion script
   nightshift version                    print the version
 `
@@ -132,6 +133,8 @@ func dispatch(args []string, stdout, stderr io.Writer, stdin io.Reader) int {
 		return cmdPR(args[1:], stdout, stderr)
 	case "review":
 		return cmdReview(args[1:], stdout, stderr)
+	case "mcp":
+		return cmdMCP(args[1:], stdout, stderr)
 	case "guide":
 		return cmdGuide(args[1:], stdout, stderr)
 	case "completion":

@@ -55,7 +55,8 @@ internal/review/       `nightshift pr`: target parsing, the persistent bare
                         writing/mirroring, --pending across both forges —
                         see docs/pr.md
 deploy/                systemd units, shipped disabled — never install/enable these
-vendor/                github.com/jwbonnell/go-libs/pkg/logx only
+vendor/                github.com/jwbonnell/go-libs/pkg/logx and the MCP Go SDK
+                        (github.com/modelcontextprotocol/go-sdk) with its deps only
 ```
 
 `internal/lock` has zero internal dependencies so `internal/gitx` can import

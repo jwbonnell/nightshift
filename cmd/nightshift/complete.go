@@ -51,6 +51,7 @@ var completionCommands = []completionCmd{
 		"model=", "max-turns=", "timeout=", "max-lines=", "forge="}},
 	{name: "review", flags: []string{"model=", "lens="}, slugs: slugsRuns},
 	{name: "guide"},
+	{name: "mcp"},
 	{name: "version"},
 	{name: "completion", slugs: slugsBashWord},
 }

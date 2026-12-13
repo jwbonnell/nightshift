@@ -1,0 +1,79 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/jwbonnell/nightshift/internal/home"
+)
+
+// mcpTool is one registry entry. The registry is the single source the
+// server, the docs table and the sync tests all read.
+type mcpTool struct {
+	Name            string
+	Description     string
+	Profiles        []string          // profiles allowed to use the tool
+	Mutates         bool              // changes files or starts a process
+	CLI             string            // equivalent subcommand, or ""
+	Flags           map[string]string // input field -> CLI flag name
+	ReadsResultNote bool              // may return the result note (holdout output)
+
+	bind func(s *mcp.Server, env *mcpEnv, t *mcpTool)
+}
+
+func (t *mcpTool) hasProfile(p string) bool { return slices.Contains(t.Profiles, p) }
+
+// mcpOutputError is returned by a handler that wants a tool error whose
+// text is more than a bare message (e.g. lint output plus a verdict).
+type mcpOutputError struct{ text string }
+
+func (e mcpOutputError) Error() string { return e.text }
+
+// typedTool adapts a typed handler: it registers the tool, times it, writes
+// the audit line and packs the text / tool-error result in one place.
+func typedTool[In any](fn func(ctx context.Context, env *mcpEnv, in In) (string, error)) func(*mcp.Server, *mcpEnv, *mcpTool) {
+	return func(s *mcp.Server, env *mcpEnv, t *mcpTool) {
+		mcp.AddTool(s, &mcp.Tool{Name: t.Name, Description: t.Description},
+			func(ctx context.Context, req *mcp.CallToolRequest, in In) (*mcp.CallToolResult, any, error) {
+				start := time.Now()
+				text, err := fn(ctx, env, in)
+				var raw []byte
+				if req != nil && req.Params != nil {
+					raw = req.Params.Arguments
+				}
+				env.audit(t.Name, raw, err == nil, time.Since(start))
+				res := &mcp.CallToolResult{}
+				if err != nil {
+					res.IsError = true
+					text = err.Error()
+					var oe mcpOutputError
+					if errors.As(err, &oe) {
+						text = oe.text
+					}
+				}
+				res.Content = []mcp.Content{&mcp.TextContent{Text: text}}
+				return res, nil, nil
+			})
+	}
+}
+
+type mcpNoInput struct{}
+
+var mcpTools = []mcpTool{
+	{
+		Name:        "guide",
+		Description: "Return nightshift's usage guide for AI assistants: spec life cycle, which command to suggest, what each run status means.",
+		Profiles:    []string{mcpProfile},
+		CLI:         "guide",
+		bind: typedTool(func(ctx context.Context, env *mcpEnv, in mcpNoInput) (string, error) {
+			return home.Guide(), nil
+		}),
+	},
+}
+
+// mcpExcluded names the subcommands deliberately not offered as tools.
+var mcpExcluded = map[string]string{}
