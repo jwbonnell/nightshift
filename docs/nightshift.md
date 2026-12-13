@@ -540,6 +540,11 @@ latest result, a same-day `-2` repeat is still picked up, and notes for a
 different spec whose slug merely starts with this one (e.g. `demo` vs.
 `demo-extra`) are never matched. The newest match by mtime wins.
 
+With a slug, `status` also prints a `next: <line>` directly after the `status:` line
+(and after `waiting_until:` when present) for planned, blocked, complete, red, stalled,
+error, capped, interrupted, window-closed, rate-limited and running runs; any other
+status prints no `next:` line. The MCP `status` and `show_run` tools return the same line.
+
 ### `review <slug> [--model M] [--lens a,b]`
 
 Runs one headless, read-only Claude review of a run's work, independent of
@@ -574,6 +579,53 @@ review itself is bounded by the spec's `iter_timeout:` frontmatter, then
 precedence and parsing as a run's own `iter_timeout`. An invalid value
 exits `1` with the same error text `resolveSpecFile` gives, and writes no
 note.
+
+### `guide`
+
+Prints the embedded usage guide for AI assistants (spec life cycle, which command to
+suggest, what each run status means, the MCP tools). Takes no arguments. The same text
+is the MCP server's instructions and the `guide` tool's result.
+
+### `mcp`
+
+Serves nightshift to an MCP client (Claude Desktop) over stdio until stdin closes or
+SIGINT/SIGTERM. Takes no arguments. Add it to Claude Desktop's config:
+
+```json
+{"mcpServers": {"nightshift": {"command": "nightshift", "args": ["mcp"]}}}
+```
+
+Use the absolute path from `which nightshift` as `command`, and set `NIGHTSHIFT_HOME` in
+`env` if it isn't the default. Only the MCP transport writes to stdout; the server points
+`os.Stdout` at stderr at startup. No tool takes a path: tools take slugs, each checked
+with the same slug rules as the CLI.
+
+| Tool | What it does | CLI equivalent |
+|---|---|---|
+| `guide` | the usage guide | `guide` |
+| `status` | table, or one run's detail with `next:` | `status` |
+| `list_specs` | specs as JSON (done capped at the newest 20) | — |
+| `read_spec` | a spec's text from draft, ready or done | — |
+| `spec_template` | the spec template | — |
+| `show_run` | run.json, next step, PROGRESS.md, QUESTION.md, result and review notes | — |
+| `logs` | bounded tail of runner.log / agent.log / verify output, never follows | `logs` |
+| `write_draft` | write a draft spec (refuses ready/done slugs) | — |
+| `lint` | lint a spec | `lint` |
+| `ready` | lint, then move a draft to ready (always lints) | `ready` |
+| `plan` | start a detached `run --plan-only -d` for a ready spec | `run` |
+
+Not offered, and why: `run` (except `--plan-only -d` through `plan`), `done`, `stop`, `pr`,
+`review` (the owner starts these), `refine` and `new` (interactive), `init`, `version`,
+`completion`, `mcp`. Editing a spec in `specs/ready/` is also left to the owner.
+
+**Audit log.** Every call appends a JSON line (`time`, `profile`, `tool`, `args`, `ok`,
+`ms`) to `<Home>/logs/mcp.log` (file 0600, directory 0700). A `content` argument is
+logged as its byte count and sha256 only.
+
+**Profiles.** Each tool lists the profiles allowed to use it; only `desktop` exists. No
+tool reads `<Home>/holdout/` or `<state dir>/gate/`. Only `show_run` returns the result
+note (which may hold holdout output), and tools that mutate or read the result note say
+so in their descriptions, so a future agent profile has to opt in on purpose.
 
 ### `version`
 

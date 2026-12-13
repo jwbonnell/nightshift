@@ -24,6 +24,7 @@ When a spec fixes one, remove it.
 | nightshift-detach-stop | `run -d`/`--detach` runs in the background with a log under `runs/.detached/`; `nightshift stop <slug>... \| --all` with `--after-iter`, `--timeout`, `--force`; stop-request markers; `--next` schedulers hold a lock |
 | nightshift-detach-stop-fixes | one stop/Ctrl+C signal per child (scheduler marks children, children in own process group, stale marker cleared); `stop --all` checks labels; honest force/failure reporting; 0600 no-follow markers; detach header first and real-slug hints |
 | nightshift-no-background | The iteration and planning prompts say the session is one-shot: no background jobs, no scheduled wake-ups, no ending the turn waiting; checks run in the foreground |
+| nightshift-mcp | `nightshift mcp` stdio server for Claude Desktop (read tools, `write_draft`, `lint`, `ready`, `plan`), `nightshift guide`, a `next:` line in `status <slug>`, a tool registry with profiles, and an audit log |
 
 ## Runner gaps (worth a spec)
 
@@ -111,6 +112,12 @@ When a spec fixes one, remove it.
 
 - `runSummaryLine`'s capped+extended sentence ("granted while it kept landing green
   commits") is slightly inaccurate when an extension came from a hand-back.
+
+## MCP deferred (from nightshift-mcp)
+
+- An agent profile and transport for the MCP server.
+- Progress notifications for long lint runs.
+- A `nightshift plan <slug>` CLI command.
 
 ## Skills
 

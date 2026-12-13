@@ -704,3 +704,35 @@ func TestMCPNoHoldoutReach(t *testing.T) {
 		t.Fatalf("audit log holds sentinel: %s", b)
 	}
 }
+
+func TestMCPDocsTable(t *testing.T) {
+	b, err := os.ReadFile(filepath.Join("..", "..", "docs", "nightshift.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc := string(b)
+	i := strings.Index(doc, "### `mcp`")
+	if i < 0 {
+		t.Fatal("docs/nightshift.md has no ### `mcp` section")
+	}
+	sec := doc[i:]
+	if j := strings.Index(sec[4:], "\n### "); j >= 0 {
+		sec = sec[:j+4]
+	}
+	var got []string
+	for _, line := range strings.Split(sec, "\n") {
+		if strings.HasPrefix(line, "| `") {
+			cell := strings.TrimPrefix(line, "| `")
+			got = append(got, cell[:strings.Index(cell, "`")])
+		}
+	}
+	var want []string
+	for _, tl := range mcpTools {
+		want = append(want, tl.Name)
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("docs table tools %v != registry %v", got, want)
+	}
+}

@@ -12,6 +12,8 @@ has no memory between iterations except PROGRESS.md and git. The spec is re-read
 iteration, so it's the only steering you have. Write it for a capable engineer who has never
 seen the repo and can't ask you anything.
 
+Run `nightshift guide` (or use the MCP `guide` tool) for the current command rules.
+
 For reviewing a finished run, see `references/reviewing-runs.md`.
 
 ## File and location
