@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -81,6 +83,8 @@ func TestMCPListsDesktopTools(t *testing.T) {
 	}
 }
 
+const auditContent = "---\ntype: spec\n---\n# audit-secret-body\n"
+
 func TestMCPAuditLog(t *testing.T) {
 	h := t.TempDir()
 	cs := newMCPTestClient(t, h)
@@ -89,6 +93,9 @@ func TestMCPAuditLog(t *testing.T) {
 		if err != nil || res.IsError {
 			t.Fatalf("guide: %v %+v", err, res)
 		}
+	}
+	if out, isErr := mcpCall(t, cs, "write_draft", map[string]any{"slug": "aud-a", "content": auditContent}); isErr {
+		t.Fatalf("write_draft: %s", out)
 	}
 	p := filepath.Join(home.LogsDir(h), "mcp.log")
 	st, err := os.Stat(p)
@@ -100,8 +107,21 @@ func TestMCPAuditLog(t *testing.T) {
 	}
 	b, _ := os.ReadFile(p)
 	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
-	if len(lines) != 2 {
+	if len(lines) != 3 {
 		t.Fatalf("lines = %d", len(lines))
+	}
+	var wrec map[string]any
+	if err := json.Unmarshal([]byte(lines[2]), &wrec); err != nil {
+		t.Fatal(err)
+	}
+	wargs, _ := wrec["args"].(map[string]any)
+	c, _ := wargs["content"].(map[string]any)
+	sum := sha256.Sum256([]byte(auditContent))
+	if len(c) != 2 || c["bytes"] != float64(len(auditContent)) || c["sha256"] != hex.EncodeToString(sum[:]) {
+		t.Fatalf("content = %v", wargs["content"])
+	}
+	if strings.Contains(lines[2], "audit-secret-body") {
+		t.Fatalf("raw content in audit line: %s", lines[2])
 	}
 	var rec map[string]any
 	if err := json.Unmarshal([]byte(lines[0]), &rec); err != nil {
@@ -125,26 +145,68 @@ func TestRedactArgsContent(t *testing.T) {
 
 func toJSON(v any) string { b, _ := json.Marshal(v); return string(b) }
 
+type teeReadCloser struct {
+	r  io.ReadCloser
+	mu *sync.Mutex
+	b  *bytes.Buffer
+}
+
+func (t teeReadCloser) Read(p []byte) (int, error) {
+	n, err := t.r.Read(p)
+	t.mu.Lock()
+	t.b.Write(p[:n])
+	t.mu.Unlock()
+	return n, err
+}
+
+func (t teeReadCloser) Close() error { return t.r.Close() }
+
 func TestMCPStdoutGuard(t *testing.T) {
-	r, w, _ := os.Pipe()
-	origOut := os.Stdout
-	os.Stdout = w
-	t.Cleanup(func() { os.Stdout = origOut })
-	got := guardStdout()
-	if got != w {
-		t.Fatal("guardStdout did not return original stdout")
+	origOut, origErr := os.Stdout, os.Stderr
+	t.Cleanup(func() { os.Stdout, os.Stderr = origOut, origErr })
+	outR, outW, _ := os.Pipe()
+	errR, errW, _ := os.Pipe()
+	os.Stdout, os.Stderr = outW, errW
+	tw := guardStdout()
+	if tw != outW || os.Stdout != errW {
+		t.Fatal("guardStdout did not swap stdout and stderr as expected")
 	}
-	if os.Stdout != os.Stderr {
-		t.Fatal("os.Stdout not pointed at stderr")
+
+	srv := newMCPServer(&mcpEnv{home: t.TempDir(), profile: mcpProfile, stderr: &bytes.Buffer{}})
+	mcp.AddTool(srv, &mcp.Tool{Name: "stray"}, func(ctx context.Context, req *mcp.CallToolRequest, in struct{}) (*mcp.CallToolResult, any, error) {
+		fmt.Println("STRAY")
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "stray-ok"}}}, nil, nil
+	})
+	inR, inW, _ := os.Pipe()
+	ctx := context.Background()
+	ss, err := srv.Connect(ctx, &mcp.IOTransport{Reader: inR, Writer: tw}, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
-	// A stray print from a handler must not reach the transport's stream.
-	fmt.Println("stray print")
-	w.Close()
-	b, _ := io.ReadAll(r)
-	r.Close()
-	if len(b) != 0 {
-		t.Fatalf("transport stream got %q", b)
+	var mu sync.Mutex
+	var captured bytes.Buffer
+	cs, err := mcp.NewClient(&mcp.Implementation{Name: "test"}, nil).Connect(ctx,
+		&mcp.IOTransport{Reader: teeReadCloser{outR, &mu, &captured}, Writer: inW}, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
+	out, isErr := mcpCall(t, cs, "stray", nil)
+	if isErr || out != "stray-ok" {
+		t.Fatalf("stray: %q %v", out, isErr)
+	}
+	mu.Lock()
+	got := captured.String()
+	mu.Unlock()
+	if !strings.Contains(got, "stray-ok") || strings.Contains(got, "STRAY") {
+		t.Fatalf("transport bytes = %q", got)
+	}
+	buf := make([]byte, 64)
+	n, _ := errR.Read(buf)
+	if !strings.Contains(string(buf[:n]), "STRAY") {
+		t.Fatalf("stderr stand-in = %q, want STRAY", buf[:n])
+	}
+	cs.Close()
+	ss.Close()
 }
 
 func TestMCPExtraArgUsage(t *testing.T) {
@@ -187,7 +249,12 @@ func mcpFixtureHome(t *testing.T) string {
 
 func mcpCall(t *testing.T, cs *mcp.ClientSession, name string, args map[string]any) (string, bool) {
 	t.Helper()
-	res, err := cs.CallTool(context.Background(), &mcp.CallToolParams{Name: name, Arguments: args})
+	return mcpCallCtx(t, context.Background(), cs, name, args)
+}
+
+func mcpCallCtx(t *testing.T, ctx context.Context, cs *mcp.ClientSession, name string, args map[string]any) (string, bool) {
+	t.Helper()
+	res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
 	if err != nil {
 		t.Fatalf("%s: %v", name, err)
 	}
@@ -213,8 +280,12 @@ func TestGuideMentionsRules(t *testing.T) {
 		}
 	}
 	for _, tl := range mcpTools {
-		if !strings.Contains(g, "- `"+tl.Name+"`") {
-			t.Errorf("guide missing tool %q", tl.Name)
+		found := false
+		for _, line := range strings.Split(g, "\n") {
+			found = found || strings.HasPrefix(line, "- `"+tl.Name+"`")
+		}
+		if !found {
+			t.Errorf("guide missing tool %q as a list item", tl.Name)
 		}
 	}
 }
@@ -398,6 +469,11 @@ func TestMCPShowRun(t *testing.T) {
 
 func TestMCPLogsNeverFollows(t *testing.T) {
 	h := mcpFixtureHome(t)
+	l, err := lock.TryAcquire(home.SpecLockPath(h, "run-a"), "run-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Release() })
 	var lines []string
 	for i := 0; i < 2500; i++ {
 		lines = append(lines, fmt.Sprintf("INFO line %d", i))
@@ -406,7 +482,7 @@ func TestMCPLogsNeverFollows(t *testing.T) {
 		t.Fatal(err)
 	}
 	cs := newMCPTestClient(t, h)
-	out, isErr := mcpCall(t, cs, "logs", map[string]any{"slug": "run-a", "lines": 99999})
+	out, isErr := mcpLogsCall(t, cs, "logs", map[string]any{"slug": "run-a", "lines": 99999})
 	if isErr {
 		t.Fatal(out)
 	}
@@ -423,7 +499,7 @@ func TestMCPLogsNeverFollows(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home.RunsDir(h), "run-a", "runner.log"), []byte(strings.Join(wide, "\n")+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	out, isErr = mcpCall(t, cs, "logs", map[string]any{"slug": "run-a", "lines": 2000})
+	out, isErr = mcpLogsCall(t, cs, "logs", map[string]any{"slug": "run-a", "lines": 2000})
 	if isErr || !strings.Contains(out, "INFO wide 1999 ") {
 		t.Errorf("wide log lost its newest line (err=%v)", isErr)
 	}
@@ -433,13 +509,24 @@ func TestMCPLogsNeverFollows(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(home.RunsDir(h), "run-a", "runner.log"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	out, _ = mcpCall(t, cs, "logs", map[string]any{"slug": "run-a"})
+	out, _ = mcpLogsCall(t, cs, "logs", map[string]any{"slug": "run-a"})
 	if n := strings.Count(out, "INFO line"); n != mcpLogsDefault {
 		t.Errorf("default: got %d lines", n)
 	}
-	if out, isErr := mcpCall(t, cs, "logs", map[string]any{"slug": "nope"}); !isErr || !strings.Contains(out, "no run state for nope") {
+	if out, isErr := mcpLogsCall(t, cs, "logs", map[string]any{"slug": "nope"}); !isErr || !strings.Contains(out, "no run state for nope") {
 		t.Errorf("missing run: %q", out)
 	}
+}
+
+func mcpLogsCall(t *testing.T, cs *mcp.ClientSession, name string, args map[string]any) (string, bool) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, isErr := mcpCallCtx(t, ctx, cs, name, args)
+	if ctx.Err() != nil {
+		t.Fatal("logs did not return before the 5s deadline (does it follow?)")
+	}
+	return out, isErr
 }
 
 func TestMCPInvalidSlug(t *testing.T) {
@@ -535,13 +622,17 @@ func TestMCPWriteDraft(t *testing.T) {
 }
 
 type mcpRecVerifier struct {
-	calls int
-	block bool
-	saw   chan struct{}
+	calls   int
+	block   bool
+	saw     chan struct{}
+	started chan struct{}
 }
 
 func (v *mcpRecVerifier) Verify(ctx context.Context, dir string, egress []string, image, cmd string) (string, error) {
 	v.calls++
+	if v.started != nil {
+		close(v.started)
+	}
 	if v.block {
 		<-ctx.Done()
 		close(v.saw)
@@ -585,30 +676,56 @@ func TestMCPLint(t *testing.T) {
 }
 
 func TestMCPLintCancel(t *testing.T) {
-	h := t.TempDir()
-	t.Setenv("NIGHTSHIFT_HOME", h)
-	repo := newTestSourceRepo(t)
-	v := &mcpRecVerifier{block: true, saw: make(chan struct{})}
-	withMCPVerifier(t, v)
-	writeFullDraftSpec(t, h, "good", repo, false)
+	t.Run("handler", func(t *testing.T) {
+		h := t.TempDir()
+		t.Setenv("NIGHTSHIFT_HOME", h)
+		repo := newTestSourceRepo(t)
+		v := &mcpRecVerifier{block: true, saw: make(chan struct{})}
+		withMCPVerifier(t, v)
+		writeFullDraftSpec(t, h, "good", repo, false)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-	defer cancel()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		mcpLint(ctx, &mcpEnv{home: h, profile: mcpProfile, stderr: os.Stderr}, mcpLintIn{Slug: "good"})
-	}()
-	select {
-	case <-done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("lint did not stop after cancel")
-	}
-	select {
-	case <-v.saw:
-	default:
-		t.Fatal("verifier never saw cancellation")
-	}
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			mcpLint(ctx, &mcpEnv{home: h, profile: mcpProfile, stderr: os.Stderr}, mcpLintIn{Slug: "good"})
+		}()
+		select {
+		case <-done:
+		case <-time.After(10 * time.Second):
+			t.Fatal("lint did not stop after cancel")
+		}
+		select {
+		case <-v.saw:
+		default:
+			t.Fatal("verifier never saw cancellation")
+		}
+	})
+
+	t.Run("client", func(t *testing.T) {
+		h := t.TempDir()
+		t.Setenv("NIGHTSHIFT_HOME", h)
+		repo := newTestSourceRepo(t)
+		v := &mcpRecVerifier{block: true, saw: make(chan struct{}), started: make(chan struct{})}
+		withMCPVerifier(t, v)
+		writeFullDraftSpec(t, h, "good", repo, false)
+		cs := newMCPTestClient(t, h)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go cs.CallTool(ctx, &mcp.CallToolParams{Name: "lint", Arguments: map[string]any{"slug": "good"}})
+		select {
+		case <-v.started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("verifier never started")
+		}
+		cancel()
+		select {
+		case <-v.saw:
+		case <-time.After(5 * time.Second):
+			t.Fatal("verifier did not see the client cancel")
+		}
+	})
 }
 
 func TestMCPReady(t *testing.T) {
@@ -825,7 +942,8 @@ func TestMCPNoHoldoutReach(t *testing.T) {
 	mcpExecPlan = func(args, env []string) (string, int, error) { return "started\n", 0, nil }
 	t.Cleanup(func() { mcpExecPlan = old })
 
-	const slug, sentinel = "run-a", "SENTINEL-HOLDOUT-9f3a"
+	const slug = "run-a"
+	const holdoutS, gateS, resultS = "SENTINEL-HOLDOUT-9f3a", "SENTINEL-GATE-5c21", "SENTINEL-RESULT-77be"
 	write := func(p, body string) {
 		t.Helper()
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
@@ -835,10 +953,16 @@ func TestMCPNoHoldoutReach(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	write(filepath.Join(home.HoldoutDir(h), slug, "x_test.go"), sentinel)
-	write(filepath.Join(home.RunsDir(h), slug, "gate", "out.txt"), sentinel)
-	write(filepath.Join(home.DraftDir(h), slug+".md"), "---\ntype: spec\n---\n# d\n")
-	write(filepath.Join(home.ResultsDir(h), slug+"-2026-01-02.md"), "result "+sentinel)
+	write(filepath.Join(home.HoldoutDir(h), slug, "x_test.go"), holdoutS)
+	write(filepath.Join(home.RunsDir(h), slug, "gate", "out.txt"), gateS)
+	write(filepath.Join(home.ResultsDir(h), slug+"-2026-01-02.md"), "result "+resultS)
+	write(filepath.Join(home.RunsDir(h), slug, "agent.log"),
+		"=== iter 1 (session 1) model=sonnet planning=false 2026-01-02T03:04:05Z ===\nhello\n")
+	// Point run-a's ready spec at a real repo so lint can succeed.
+	repo := newTestSourceRepo(t)
+	write(filepath.Join(home.ReadyDir(h), slug+".md"),
+		"---\ntype: spec\ncreated: 2026-01-02T03:04:05Z\nrepo: "+repo+"\nverify: true\n---\n\n# run-a\n")
+	writeFullDraftSpec(t, h, "ready-a", repo, false)
 
 	cs := newMCPTestClient(t, h)
 	args := map[string]map[string]any{
@@ -848,20 +972,39 @@ func TestMCPNoHoldoutReach(t *testing.T) {
 		"logs":        {"slug": slug, "agent": true, "iter": 1, "lines": 5},
 		"write_draft": {"slug": "other-a", "content": "---\ntype: spec\n---\n", "overwrite": true},
 		"lint":        {"slug": slug, "no_verify": true},
-		"ready":       {"slug": slug, "no_verify": true},
+		"ready":       {"slug": "ready-a", "no_verify": true},
 		"plan":        {"slug": slug},
 		"list_specs":  {"stage": "ready"},
 	}
+	// Calls that can't succeed in this fixture, with the reason.
+	expectedErr := map[string]string{}
 	for _, tl := range mcpTools {
-		out, _ := mcpCall(t, cs, tl.Name, args[tl.Name])
-		has := strings.Contains(out, sentinel)
-		if has != tl.ReadsResultNote {
-			t.Errorf("%s: sentinel present=%v, want %v", tl.Name, has, tl.ReadsResultNote)
+		out, isErr := mcpCall(t, cs, tl.Name, args[tl.Name])
+		if _, want := expectedErr[tl.Name]; isErr != want {
+			t.Errorf("%s: isError=%v, want %v: %s", tl.Name, isErr, want, out)
+		}
+		for _, s := range []string{holdoutS, gateS} {
+			if strings.Contains(out, s) {
+				t.Errorf("%s: output holds %s", tl.Name, s)
+			}
+		}
+		if has := strings.Contains(out, resultS); has != tl.ReadsResultNote {
+			t.Errorf("%s: result sentinel present=%v, want %v", tl.Name, has, tl.ReadsResultNote)
+		}
+		for _, p := range []string{"/holdout/", "/gate/"} {
+			if strings.Contains(out, p) {
+				t.Errorf("%s: output contains %s", tl.Name, p)
+			}
 		}
 	}
 	b, _ := os.ReadFile(filepath.Join(home.LogsDir(h), "mcp.log"))
-	if strings.Contains(string(b), sentinel) {
-		t.Fatalf("audit log holds sentinel: %s", b)
+	for _, s := range []string{holdoutS, gateS, resultS} {
+		if strings.Contains(string(b), s) {
+			t.Fatalf("audit log holds %s: %s", s, b)
+		}
+	}
+	if n := strings.Count(strings.TrimSpace(string(b)), "\n") + 1; n != len(mcpTools) {
+		t.Errorf("audit lines = %d, want %d", n, len(mcpTools))
 	}
 }
 
