@@ -73,6 +73,32 @@ var mcpTools = []mcpTool{
 			return home.Guide(), nil
 		}),
 	},
+	{
+		Name:        "status",
+		Description: "Show nightshift status: the table of runs, ready specs, drafts and done specs, or with slug the detail of one run including its next: step.",
+		Profiles:    []string{mcpProfile},
+		CLI:         "status",
+		Flags:       map[string]string{"all": "all", "repo": "repo"},
+		bind:        typedTool(mcpStatus),
+	},
+	{
+		Name:        "list_specs",
+		Description: "List specs as JSON (slug, stage, created, repo, verify, depends_on) for draft, ready and done (newest 20).",
+		Profiles:    []string{mcpProfile},
+		bind:        typedTool(mcpListSpecs),
+	},
+	{
+		Name:        "read_spec",
+		Description: "Return a spec's text, looking in draft, then ready, then done.",
+		Profiles:    []string{mcpProfile},
+		bind:        typedTool(mcpReadSpec),
+	},
+	{
+		Name:        "spec_template",
+		Description: "Return the spec template to start a new draft from.",
+		Profiles:    []string{mcpProfile},
+		bind:        typedTool(mcpSpecTemplate),
+	},
 }
 
 // mcpExcluded names the subcommands deliberately not offered as tools.
