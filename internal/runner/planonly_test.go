@@ -22,7 +22,7 @@ func planOnlyOpts(homeDir string, sb *stubSandbox) Options {
 func TestPlanOnlyStopsAfterPlanning(t *testing.T) {
 	repo := newSourceRepo(t)
 	homeDir := t.TempDir()
-	writeReadySpec(t, homeDir, "demo", "", repo)
+	writeReadySpec(t, homeDir, "demo", "model: haiku\nplanner_model: opus\n", repo)
 
 	sb := newStubSandbox()
 	opts := planOnlyOpts(homeDir, sb)
@@ -39,6 +39,13 @@ func TestPlanOnlyStopsAfterPlanning(t *testing.T) {
 	st := loadPriorState(opts, "demo")
 	if st == nil || !st.Planned || st.Status != "planned" {
 		t.Fatalf("state = %+v, want planned", st)
+	}
+	if st.Agents == nil || st.Agents.Plan == st.Agents.Code {
+		t.Fatalf("agents = %+v, want different plan and code agents", st.Agents)
+	}
+	last := st.History[len(st.History)-1]
+	if !strings.HasSuffix(last, " agent="+st.Agents.Plan) {
+		t.Fatalf("last history %q does not end with the plan agent %v", last, st.Agents.Plan)
 	}
 }
 

@@ -342,7 +342,11 @@ func (r *run) finish(status Status) (Status, error) {
 	r.st.Status = string(status)
 	entry := r.opts.clockFn()().Format("2006-01-02 15:04") + " " + string(status)
 	if r.st.Agents != nil {
-		entry += " agent=" + r.st.Agents.Code
+		a := r.st.Agents.Code
+		if status == StatusPlanned {
+			a = r.st.Agents.Plan
+		}
+		entry += " agent=" + a
 	}
 	if r.extended > 0 {
 		entry += fmt.Sprintf(" extended=%d", r.extended)
