@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -128,8 +129,14 @@ func TestMCPStdoutGuard(t *testing.T) {
 	if os.Stdout != os.Stderr {
 		t.Fatal("os.Stdout not pointed at stderr")
 	}
+	// A stray print from a handler must not reach the transport's stream.
+	fmt.Println("stray print")
 	w.Close()
+	b, _ := io.ReadAll(r)
 	r.Close()
+	if len(b) != 0 {
+		t.Fatalf("transport stream got %q", b)
+	}
 }
 
 func TestMCPExtraArgUsage(t *testing.T) {
@@ -594,5 +601,106 @@ func TestMCPPlan(t *testing.T) {
 	}
 	if len(got) != 1 {
 		t.Fatalf("started extra: %v", got)
+	}
+}
+
+func TestMCPToolsMatchCLI(t *testing.T) {
+	for _, tl := range mcpTools {
+		if tl.CLI == "" {
+			if len(tl.Flags) != 0 {
+				t.Errorf("%s: flags without a CLI", tl.Name)
+			}
+			continue
+		}
+		c := findCompletionCmd(tl.CLI)
+		if c == nil {
+			t.Errorf("%s: CLI %q not in completionCommands", tl.Name, tl.CLI)
+			continue
+		}
+		for field, flag := range tl.Flags {
+			if !c.hasFlag(flag) {
+				t.Errorf("%s: field %s maps to unknown flag %q of %s", tl.Name, field, flag, tl.CLI)
+			}
+		}
+	}
+}
+
+func TestMCPEveryCommandDecided(t *testing.T) {
+	for _, c := range completionCommands {
+		decided := false
+		for _, tl := range mcpTools {
+			decided = decided || tl.CLI == c.name
+		}
+		reason, excluded := mcpExcluded[c.name]
+		if !decided && (!excluded || reason == "") {
+			t.Errorf("command %q is neither a tool's CLI nor in mcpExcluded", c.name)
+		}
+	}
+	for name := range mcpExcluded {
+		if findCompletionCmd(name) == nil {
+			t.Errorf("mcpExcluded names unknown command %q", name)
+		}
+	}
+}
+
+func TestMCPDesktopOnly(t *testing.T) {
+	for _, tl := range mcpTools {
+		if !slices.Equal(tl.Profiles, []string{"desktop"}) {
+			t.Errorf("%s: profiles = %v", tl.Name, tl.Profiles)
+		}
+		if tl.Mutates && !strings.Contains(tl.Description, "mutates") {
+			t.Errorf("%s: Mutates but description lacks \"mutates\"", tl.Name)
+		}
+		if tl.ReadsResultNote && !strings.Contains(tl.Description, "result note") {
+			t.Errorf("%s: ReadsResultNote but description lacks \"result note\"", tl.Name)
+		}
+	}
+}
+
+func TestMCPNoHoldoutReach(t *testing.T) {
+	h := mcpFixtureHome(t)
+	t.Setenv("NIGHTSHIFT_HOME", h)
+	withMCPVerifier(t, &mcpRecVerifier{})
+	old := mcpExecPlan
+	mcpExecPlan = func(ctx context.Context, args []string) (string, int, error) { return "started\n", 0, nil }
+	t.Cleanup(func() { mcpExecPlan = old })
+
+	const slug, sentinel = "run-a", "SENTINEL-HOLDOUT-9f3a"
+	write := func(p, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(home.HoldoutDir(h), slug, "x_test.go"), sentinel)
+	write(filepath.Join(home.RunsDir(h), slug, "gate", "out.txt"), sentinel)
+	write(filepath.Join(home.DraftDir(h), slug+".md"), "---\ntype: spec\n---\n# d\n")
+	write(filepath.Join(home.ResultsDir(h), slug+"-2026-01-02.md"), "result "+sentinel)
+
+	cs := newMCPTestClient(t, h)
+	args := map[string]map[string]any{
+		"status":      {"slug": slug, "all": true, "repo": "x"},
+		"read_spec":   {"slug": slug, "stage": "ready"},
+		"show_run":    {"slug": slug},
+		"logs":        {"slug": slug, "agent": true, "iter": 1, "lines": 5},
+		"write_draft": {"slug": "other-a", "content": "---\ntype: spec\n---\n", "overwrite": true},
+		"lint":        {"slug": slug, "no_verify": true},
+		"ready":       {"slug": slug, "no_verify": true},
+		"plan":        {"slug": slug},
+		"list_specs":  {"stage": "ready"},
+	}
+	for _, tl := range mcpTools {
+		out, _ := mcpCall(t, cs, tl.Name, args[tl.Name])
+		has := strings.Contains(out, sentinel)
+		if has != tl.ReadsResultNote {
+			t.Errorf("%s: sentinel present=%v, want %v", tl.Name, has, tl.ReadsResultNote)
+		}
+	}
+	b, _ := os.ReadFile(filepath.Join(home.LogsDir(h), "mcp.log"))
+	if strings.Contains(string(b), sentinel) {
+		t.Fatalf("audit log holds sentinel: %s", b)
 	}
 }

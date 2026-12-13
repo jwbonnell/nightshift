@@ -150,4 +150,16 @@ var mcpTools = []mcpTool{
 }
 
 // mcpExcluded names the subcommands deliberately not offered as tools.
-var mcpExcluded = map[string]string{}
+var mcpExcluded = map[string]string{
+	"run":        "starting a run is the owner's call; only run --plan-only -d is offered, through plan",
+	"done":       "closing a spec out follows a manual merge and push; the owner does it",
+	"stop":       "stopping a run is the owner's call",
+	"pr":         "pr reviews forge changes with its own sandbox and credentials; the owner runs it",
+	"review":     "review launches a reviewer agent; the owner runs it",
+	"refine":     "refine opens an interactive host claude session",
+	"init":       "init sets up the home directory once, by hand",
+	"version":    "no use to an assistant; the server reports its version on initialize",
+	"completion": "shell completion setup for a terminal",
+	"new":        "new starts an interactive interview; write_draft covers drafting",
+	"mcp":        "the server itself",
+}
