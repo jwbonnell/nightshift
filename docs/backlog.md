@@ -25,6 +25,7 @@ When a spec fixes one, remove it.
 | nightshift-detach-stop-fixes | one stop/Ctrl+C signal per child (scheduler marks children, children in own process group, stale marker cleared); `stop --all` checks labels; honest force/failure reporting; 0600 no-follow markers; detach header first and real-slug hints |
 | nightshift-no-background | The iteration and planning prompts say the session is one-shot: no background jobs, no scheduled wake-ups, no ending the turn waiting; checks run in the foreground |
 | nightshift-mcp | `nightshift mcp` stdio server for Claude Desktop (read tools, `write_draft`, `lint`, `ready`, `plan`), `nightshift guide`, a `next:` line in `status <slug>`, a tool registry with profiles, and an audit log |
+| nightshift-mcp-fixes | MCP `logs`/PROGRESS.md keep the newest text on UTF-8 boundaries, `show_run` next equals `status` next, untrusted-output markers plus guide Safety section, `plan` uses an absolute path and home without a context, audit log no-follow 0600, closed frontmatter check, stronger tests, a `planned` history entry names the plan agent |
 
 ## Runner gaps (worth a spec)
 
@@ -118,6 +119,9 @@ When a spec fixes one, remove it.
 - An agent profile and transport for the MCP server.
 - Progress notifications for long lint runs.
 - A `nightshift plan <slug>` CLI command.
+- The `write_draft` check-then-rename race (single-user for now).
+- An fd-level stdout guard (`dup` fd 1 for the transport, `dup2(2, 1)`).
+- Auditing schema-rejected calls through SDK middleware.
 
 ## Skills
 
