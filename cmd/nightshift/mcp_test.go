@@ -392,7 +392,11 @@ func TestMCPInvalidSlug(t *testing.T) {
 		}
 		checked++
 		for _, bad := range []string{"../holdout/x", "A B", ""} {
-			out, isErr := mcpCall(t, cs, tl.Name, map[string]any{"slug": bad})
+			args := map[string]any{"slug": bad}
+			if _, ok := s.Properties["content"]; ok {
+				args["content"] = "---\ntype: spec\n---\n"
+			}
+			out, isErr := mcpCall(t, cs, tl.Name, args)
 			if !isErr || !strings.Contains(out, "invalid slug") {
 				t.Errorf("%s %q: %q err=%v", tl.Name, bad, out, isErr)
 			}
@@ -400,5 +404,54 @@ func TestMCPInvalidSlug(t *testing.T) {
 	}
 	if checked < 3 {
 		t.Fatalf("only %d slug tools checked", checked)
+	}
+}
+
+func TestMCPWriteDraft(t *testing.T) {
+	h := mcpFixtureHome(t)
+	cs := newMCPTestClient(t, h)
+	good := "---\ntype: spec\n---\n\n# x\n"
+	out, isErr := mcpCall(t, cs, "write_draft", map[string]any{"slug": "new-a", "content": good})
+	p := filepath.Join(home.DraftDir(h), "new-a.md")
+	if isErr || !strings.Contains(out, p) || !strings.Contains(out, "next: lint it, then ready it") {
+		t.Fatalf("create: %q %v", out, isErr)
+	}
+	st, err := os.Stat(p)
+	if err != nil || st.Mode().Perm() != 0o644 {
+		t.Fatalf("stat %v %v", st, err)
+	}
+	out, isErr = mcpCall(t, cs, "write_draft", map[string]any{"slug": "new-a", "content": good})
+	if !isErr || out != "draft new-a exists — pass overwrite to replace it" {
+		t.Fatalf("exists: %q %v", out, isErr)
+	}
+	good2 := good + "more\n"
+	if _, isErr = mcpCall(t, cs, "write_draft", map[string]any{"slug": "new-a", "content": good2, "overwrite": true}); isErr {
+		t.Fatal("overwrite failed")
+	}
+	if b, _ := os.ReadFile(p); string(b) != good2 {
+		t.Fatalf("content = %q", b)
+	}
+	out, isErr = mcpCall(t, cs, "write_draft", map[string]any{"slug": "run-a", "content": good})
+	if !isErr || out != "spec run-a is already in ready — edit it there by hand" {
+		t.Fatalf("ready: %q", out)
+	}
+	out, isErr = mcpCall(t, cs, "write_draft", map[string]any{"slug": "done-a", "content": good})
+	if !isErr || out != "spec done-a is already in done — edit it there by hand" {
+		t.Fatalf("done: %q", out)
+	}
+	out, isErr = mcpCall(t, cs, "write_draft", map[string]any{"slug": "bad-a", "content": "# no frontmatter\n"})
+	if !isErr || out != "content must start with spec frontmatter (type: spec)" {
+		t.Fatalf("bad: %q", out)
+	}
+	ents, _ := os.ReadDir(home.DraftDir(h))
+	for _, e := range ents {
+		if strings.HasPrefix(e.Name(), ".") || e.Name() == "bad-a.md" {
+			t.Fatalf("stray file %s", e.Name())
+		}
+	}
+	// audit: content is hashed, never logged
+	b, _ := os.ReadFile(filepath.Join(home.LogsDir(h), "mcp.log"))
+	if strings.Contains(string(b), "# x") || !strings.Contains(string(b), `"sha256"`) {
+		t.Fatalf("audit log: %s", b)
 	}
 }

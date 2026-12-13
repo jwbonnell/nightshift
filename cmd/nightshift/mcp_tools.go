@@ -114,6 +114,13 @@ var mcpTools = []mcpTool{
 		Flags:       map[string]string{"agent": "agent", "iter": "iter", "verify": "verify", "lines": "n"},
 		bind:        typedTool(mcpLogs),
 	},
+	{
+		Name:        "write_draft",
+		Description: "Write a spec to specs/draft/<slug>.md (mutates: creates or replaces a draft file). Refuses slugs already in ready or done.",
+		Profiles:    []string{mcpProfile},
+		Mutates:     true,
+		bind:        typedTool(mcpWriteDraft),
+	},
 }
 
 // mcpExcluded names the subcommands deliberately not offered as tools.
