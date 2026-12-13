@@ -294,3 +294,111 @@ func TestMCPStatusInvalidSlug(t *testing.T) {
 		}
 	}
 }
+
+func TestMCPShowRun(t *testing.T) {
+	h := mcpFixtureHome(t)
+	stateRoot := home.RunsDir(h)
+	clone := filepath.Join(stateRoot, "run-a", "repo")
+	if err := os.MkdirAll(clone, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	big := strings.Repeat("p", 70<<10)
+	if err := os.WriteFile(filepath.Join(clone, "PROGRESS.md"), []byte(big), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "secret.txt")
+	if err := os.WriteFile(outside, []byte("TOPSECRET"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(clone, "QUESTION.md")); err != nil {
+		t.Fatal(err)
+	}
+	rd := home.ResultsDir(h)
+	if err := os.MkdirAll(rd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(rd, "run-a-2026-01-02.md"), []byte("RESULTBODY"), 0o644)
+	os.WriteFile(filepath.Join(rd, "run-a-2026-01-02-review.md"), []byte("REVIEWBODY"), 0o644)
+
+	cs := newMCPTestClient(t, h)
+	out, isErr := mcpCall(t, cs, "show_run", map[string]any{"slug": "run-a"})
+	if isErr {
+		t.Fatal(out)
+	}
+	for _, want := range []string{"## run.json", "## next", "## PROGRESS.md", "## QUESTION.md", "## result note", "## review note",
+		"RESULTBODY", "REVIEWBODY", "nightshift run run-a", fmt.Sprintf("[truncated: %d bytes omitted]", 70<<10-mcpSectionCap)} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q in:\n%.600s", want, out)
+		}
+	}
+	if strings.Contains(out, "TOPSECRET") {
+		t.Fatal("symlinked QUESTION.md was followed")
+	}
+	if !strings.Contains(out, "## QUESTION.md\n(none)") {
+		t.Errorf("symlinked QUESTION.md should show (none)")
+	}
+
+	// A run with no files shows (none) everywhere it can.
+	out, _ = mcpCall(t, cs, "show_run", map[string]any{"slug": "draft-a"})
+	if strings.Count(out, "(none)") != 6 {
+		t.Errorf("expected six (none):\n%s", out)
+	}
+}
+
+func TestMCPLogsNeverFollows(t *testing.T) {
+	h := mcpFixtureHome(t)
+	var lines []string
+	for i := 0; i < 2500; i++ {
+		lines = append(lines, fmt.Sprintf("INFO line %d", i))
+	}
+	if err := os.WriteFile(filepath.Join(home.RunsDir(h), "run-a", "runner.log"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cs := newMCPTestClient(t, h)
+	out, isErr := mcpCall(t, cs, "logs", map[string]any{"slug": "run-a", "lines": 99999})
+	if isErr {
+		t.Fatal(out)
+	}
+	if !strings.Contains(out, "line 2499") || strings.Contains(out, "line 499\n") {
+		t.Errorf("unexpected tail")
+	}
+	if n := strings.Count(out, "INFO line"); n != mcpLogsMax {
+		t.Errorf("got %d lines, want %d", n, mcpLogsMax)
+	}
+	out, _ = mcpCall(t, cs, "logs", map[string]any{"slug": "run-a"})
+	if n := strings.Count(out, "INFO line"); n != mcpLogsDefault {
+		t.Errorf("default: got %d lines", n)
+	}
+	if out, isErr := mcpCall(t, cs, "logs", map[string]any{"slug": "nope"}); !isErr || !strings.Contains(out, "no run state for nope") {
+		t.Errorf("missing run: %q", out)
+	}
+}
+
+func TestMCPInvalidSlug(t *testing.T) {
+	cs := newMCPTestClient(t, mcpFixtureHome(t))
+	res, err := cs.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checked := 0
+	for _, tl := range res.Tools {
+		schema, _ := json.Marshal(tl.InputSchema)
+		var s struct {
+			Properties map[string]json.RawMessage `json:"properties"`
+		}
+		json.Unmarshal(schema, &s)
+		if _, ok := s.Properties["slug"]; !ok {
+			continue
+		}
+		checked++
+		for _, bad := range []string{"../holdout/x", "A B", ""} {
+			out, isErr := mcpCall(t, cs, tl.Name, map[string]any{"slug": bad})
+			if !isErr || !strings.Contains(out, "invalid slug") {
+				t.Errorf("%s %q: %q err=%v", tl.Name, bad, out, isErr)
+			}
+		}
+	}
+	if checked < 3 {
+		t.Fatalf("only %d slug tools checked", checked)
+	}
+}

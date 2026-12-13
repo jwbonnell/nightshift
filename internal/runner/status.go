@@ -570,3 +570,14 @@ func CompleteReadySlugs(homeDir, stateRoot string) (slugs, skipped []string) {
 	}
 	return slugs, skipped
 }
+
+// LatestResultNote returns the path of the newest result note for slug in
+// dir, or "" if there is none.
+func LatestResultNote(dir, slug string) string { return latestNote(dir, slug, false) }
+
+// LatestReviewNote returns the path of the newest review note for slug in
+// dir, or "" if there is none.
+func LatestReviewNote(dir, slug string) string { return latestNote(dir, slug, true) }
+
+// RunStatus returns the status recorded in slug's run.json, or "unknown".
+func RunStatus(stateRoot, slug string) string { return runStatus(stateRoot, slug) }

@@ -99,6 +99,21 @@ var mcpTools = []mcpTool{
 		Profiles:    []string{mcpProfile},
 		bind:        typedTool(mcpSpecTemplate),
 	},
+	{
+		Name:            "show_run",
+		Description:     "Show a run's files: run.json, the next step, PROGRESS.md, QUESTION.md, and the newest result and review notes (the result note may hold holdout output; owner profile only).",
+		Profiles:        []string{mcpProfile},
+		ReadsResultNote: true,
+		bind:            typedTool(mcpShowRun),
+	},
+	{
+		Name:        "logs",
+		Description: "Return the tail of a run's runner.log (or agent.log with agent, or a red iteration's verify output). Never follows.",
+		Profiles:    []string{mcpProfile},
+		CLI:         "logs",
+		Flags:       map[string]string{"agent": "agent", "iter": "iter", "verify": "verify", "lines": "n"},
+		bind:        typedTool(mcpLogs),
+	},
 }
 
 // mcpExcluded names the subcommands deliberately not offered as tools.
