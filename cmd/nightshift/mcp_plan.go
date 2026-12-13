@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strings"
 
 	"github.com/jwbonnell/nightshift/internal/home"
 )
@@ -16,13 +18,14 @@ type mcpPlanIn struct {
 
 // mcpExecPlan starts the detached planning child and returns its combined
 // output and exit code. Tests replace it.
-var mcpExecPlan = func(ctx context.Context, args []string) (string, int, error) {
+var mcpExecPlan = func(args, env []string) (string, int, error) {
 	exe, err := os.Executable()
 	if err != nil {
 		return "", 0, err
 	}
-	cmd := exec.CommandContext(ctx, exe, args...)
+	cmd := exec.Command(exe, args...)
 	cmd.Stdin = nil // /dev/null
+	cmd.Env = env
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
@@ -44,7 +47,22 @@ func mcpPlan(ctx context.Context, env *mcpEnv, in mcpPlanIn) (string, error) {
 		}
 		return "", fmt.Errorf("no ready spec named %s", in.Slug)
 	}
-	out, code, err := mcpExecPlan(ctx, []string{"run", p, "--plan-only", "-d"})
+	abs, err := filepath.Abs(p)
+	if err != nil {
+		return "", err
+	}
+	absHome, err := filepath.Abs(env.home)
+	if err != nil {
+		return "", err
+	}
+	var childEnv []string
+	for _, kv := range os.Environ() {
+		if !strings.HasPrefix(kv, "NIGHTSHIFT_HOME=") {
+			childEnv = append(childEnv, kv)
+		}
+	}
+	childEnv = append(childEnv, "NIGHTSHIFT_HOME="+absHome)
+	out, code, err := mcpExecPlan([]string{"run", abs, "--plan-only", "-d"}, childEnv)
 	if err != nil {
 		return "", err
 	}

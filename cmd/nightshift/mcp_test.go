@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -22,7 +24,11 @@ import (
 
 func newMCPTestClient(t *testing.T, h string) *mcp.ClientSession {
 	t.Helper()
-	env := &mcpEnv{home: h, profile: mcpProfile, stderr: os.Stderr}
+	return newMCPTestClientEnv(t, &mcpEnv{home: h, profile: mcpProfile, stderr: os.Stderr})
+}
+
+func newMCPTestClientEnv(t *testing.T, env *mcpEnv) *mcp.ClientSession {
+	t.Helper()
 	srv := newMCPServer(env)
 	ct, st := mcp.NewInMemoryTransports()
 	ctx := context.Background()
@@ -505,6 +511,16 @@ func TestMCPWriteDraft(t *testing.T) {
 	if !isErr || out != "content must start with spec frontmatter (type: spec)" {
 		t.Fatalf("bad: %q", out)
 	}
+	out, isErr = mcpCall(t, cs, "write_draft", map[string]any{"slug": "bad-b", "content": "---\ntype: spec\n# no close\n"})
+	if !isErr || out != "content must start with spec frontmatter (type: spec)" {
+		t.Fatalf("unclosed: %q %v", out, isErr)
+	}
+	for i, c := range []string{"---\ntype: \"spec\"\n---\n", "---\ntype: 'spec'\n---\n"} {
+		slug := fmt.Sprintf("quoted-%d", i)
+		if out, isErr := mcpCall(t, cs, "write_draft", map[string]any{"slug": slug, "content": c}); isErr {
+			t.Fatalf("quoted %d: %q", i, out)
+		}
+	}
 	ents, _ := os.ReadDir(home.DraftDir(h))
 	for _, e := range ents {
 		if strings.HasPrefix(e.Name(), ".") || e.Name() == "bad-a.md" {
@@ -627,9 +643,11 @@ func TestMCPPlan(t *testing.T) {
 	h := mcpFixtureHome(t)
 	t.Setenv("NIGHTSHIFT_HOME", h)
 	var got [][]string
+	var gotEnv [][]string
 	old := mcpExecPlan
-	mcpExecPlan = func(ctx context.Context, args []string) (string, int, error) {
+	mcpExecPlan = func(args, env []string) (string, int, error) {
 		got = append(got, args)
+		gotEnv = append(gotEnv, env)
 		return "started pid 1\n", 0, nil
 	}
 	t.Cleanup(func() { mcpExecPlan = old })
@@ -653,6 +671,96 @@ func TestMCPPlan(t *testing.T) {
 	}
 	if len(got) != 1 {
 		t.Fatalf("started extra: %v", got)
+	}
+	if !slices.Contains(gotEnv[0], "NIGHTSHIFT_HOME="+h) {
+		t.Fatalf("env lacks NIGHTSHIFT_HOME: %v", gotEnv[0])
+	}
+
+	// relative home: argv and env are absolute
+	h2 := mcpFixtureHome(t)
+	t.Chdir(filepath.Dir(h2))
+	rel := filepath.Base(h2)
+	t.Setenv("NIGHTSHIFT_HOME", rel)
+	absH, _ := filepath.Abs(rel)
+	cs2 := newMCPTestClient(t, rel)
+	if out, isErr := mcpCall(t, cs2, "plan", map[string]any{"slug": "run-a"}); isErr {
+		t.Fatalf("rel: %q", out)
+	}
+	if len(got) != 2 || got[1][1] != filepath.Join(home.ReadyDir(absH), "run-a.md") {
+		t.Fatalf("rel argv = %v", got)
+	}
+	n := 0
+	for _, kv := range gotEnv[1] {
+		if strings.HasPrefix(kv, "NIGHTSHIFT_HOME=") {
+			n++
+			if kv != "NIGHTSHIFT_HOME="+absH {
+				t.Fatalf("env = %q", kv)
+			}
+		}
+	}
+	if n != 1 {
+		t.Fatalf("NIGHTSHIFT_HOME entries = %d", n)
+	}
+}
+
+type mcpSafeBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (w *mcpSafeBuf) Write(p []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.b.Write(p)
+}
+
+func (w *mcpSafeBuf) String() string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.b.String()
+}
+
+func TestMCPAuditLogNoFollow(t *testing.T) {
+	h := t.TempDir()
+	target := filepath.Join(t.TempDir(), "target")
+	if err := os.WriteFile(target, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(home.LogsDir(h), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(home.LogsDir(h), "mcp.log")); err != nil {
+		t.Fatal(err)
+	}
+	var errBuf mcpSafeBuf
+	cs := newMCPTestClientEnv(t, &mcpEnv{home: h, profile: mcpProfile, stderr: &errBuf})
+	for i := 0; i < 2; i++ {
+		if out, isErr := mcpCall(t, cs, "guide", map[string]any{}); isErr {
+			t.Fatalf("guide: %q", out)
+		}
+	}
+	if b, _ := os.ReadFile(target); len(b) != 0 {
+		t.Fatalf("wrote through symlink: %q", b)
+	}
+	if n := strings.Count(errBuf.String(), "audit log"); n != 1 {
+		t.Fatalf("warnings = %d: %q", n, errBuf.String())
+	}
+
+	h2 := t.TempDir()
+	if err := os.MkdirAll(home.LogsDir(h2), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lp := filepath.Join(home.LogsDir(h2), "mcp.log")
+	if err := os.WriteFile(lp, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(lp, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cs2 := newMCPTestClient(t, h2)
+	mcpCall(t, cs2, "guide", map[string]any{})
+	if st, err := os.Stat(lp); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("mode = %v %v", st, err)
 	}
 }
 
@@ -714,7 +822,7 @@ func TestMCPNoHoldoutReach(t *testing.T) {
 	t.Setenv("NIGHTSHIFT_HOME", h)
 	withMCPVerifier(t, &mcpRecVerifier{})
 	old := mcpExecPlan
-	mcpExecPlan = func(ctx context.Context, args []string) (string, int, error) { return "started\n", 0, nil }
+	mcpExecPlan = func(args, env []string) (string, int, error) { return "started\n", 0, nil }
 	t.Cleanup(func() { mcpExecPlan = old })
 
 	const slug, sentinel = "run-a", "SENTINEL-HOLDOUT-9f3a"

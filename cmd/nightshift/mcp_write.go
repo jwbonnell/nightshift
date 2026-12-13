@@ -16,23 +16,26 @@ type mcpWriteDraftIn struct {
 	Overwrite bool   `json:"overwrite,omitempty" jsonschema:"replace an existing draft"`
 }
 
-// hasSpecFrontmatter reports whether content opens with a --- block that
-// contains a `type: spec` line.
+// hasSpecFrontmatter reports whether content opens with a closed --- block
+// whose type is spec (quotes allowed).
 func hasSpecFrontmatter(content string) bool {
-	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
-	if len(lines) == 0 || strings.TrimSpace(lines[0]) != "---" {
+	norm := strings.ReplaceAll(content, "\r\n", "\n")
+	lines := strings.Split(norm, "\n")
+	if strings.TrimSpace(lines[0]) != "---" {
 		return false
 	}
+	closed := false
 	for _, l := range lines[1:] {
-		l = strings.TrimSpace(l)
-		if l == "---" {
-			return false
-		}
-		if l == "type: spec" {
-			return true
+		if strings.TrimSpace(l) == "---" {
+			closed = true
+			break
 		}
 	}
-	return false
+	if !closed {
+		return false
+	}
+	norm = "---\n" + strings.Join(lines[1:], "\n")
+	return home.Unquote(strings.TrimSpace(home.ParseFrontmatter([]byte(norm))["type"])) == "spec"
 }
 
 func mcpWriteDraft(ctx context.Context, env *mcpEnv, in mcpWriteDraftIn) (string, error) {
