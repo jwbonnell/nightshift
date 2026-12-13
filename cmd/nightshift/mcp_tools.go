@@ -138,6 +138,15 @@ var mcpTools = []mcpTool{
 		Flags:       map[string]string{"no_verify": "no-verify"},
 		bind:        typedTool(mcpReady),
 	},
+	{
+		Name:        "plan",
+		Description: "Start a detached planning pass (run --plan-only -d) for a spec in specs/ready/ (mutates: starts a background process).",
+		Profiles:    []string{mcpProfile},
+		Mutates:     true,
+		CLI:         "run",
+		Flags:       map[string]string{"plan-only": "plan-only", "d": "d"},
+		bind:        typedTool(mcpPlan),
+	},
 }
 
 // mcpExcluded names the subcommands deliberately not offered as tools.

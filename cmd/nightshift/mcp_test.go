@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -560,5 +561,38 @@ func TestMCPReady(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(home.DraftDir(h), "good.md")); err == nil {
 		t.Fatal("draft still present")
+	}
+}
+
+func TestMCPPlan(t *testing.T) {
+	h := mcpFixtureHome(t)
+	t.Setenv("NIGHTSHIFT_HOME", h)
+	var got [][]string
+	old := mcpExecPlan
+	mcpExecPlan = func(ctx context.Context, args []string) (string, int, error) {
+		got = append(got, args)
+		return "started pid 1\n", 0, nil
+	}
+	t.Cleanup(func() { mcpExecPlan = old })
+	cs := newMCPTestClient(t, h)
+
+	out, isErr := mcpCall(t, cs, "plan", map[string]any{"slug": "run-a"})
+	if isErr || !strings.Contains(out, "the planning pass runs in the background; check it with status or show_run") {
+		t.Fatalf("out=%q isErr=%v", out, isErr)
+	}
+	want := []string{"run", filepath.Join(home.ReadyDir(h), "run-a.md"), "--plan-only", "-d"}
+	if len(got) != 1 || !slices.Equal(got[0], want) {
+		t.Fatalf("argv = %v, want %v", got, want)
+	}
+	out, isErr = mcpCall(t, cs, "plan", map[string]any{"slug": "draft-a"})
+	if !isErr || out != "draft-a is a draft — use the ready tool first" {
+		t.Fatalf("draft: %q %v", out, isErr)
+	}
+	out, isErr = mcpCall(t, cs, "plan", map[string]any{"slug": "nope"})
+	if !isErr || out != "no ready spec named nope" {
+		t.Fatalf("missing: %q %v", out, isErr)
+	}
+	if len(got) != 1 {
+		t.Fatalf("started extra: %v", got)
 	}
 }
