@@ -503,9 +503,8 @@ func PrintStatusDetail(w io.Writer, homeDir, stateRoot, slug string) error {
 	fmt.Fprintf(w, "planned: %v\n", st.Planned)
 	fmt.Fprintf(w, "iterations: %d\n", st.Iterations)
 	fmt.Fprintf(w, "commits: %d\n", st.Commits)
-	_, inDone := home.FindFold(home.DoneDir(homeDir), slug+".md")
 	status := st.Status
-	if ds, ok := displayStatus(stateRoot, slug, &st, inDone); ok {
+	if ds, ok := DisplayStatus(homeDir, stateRoot, slug); ok {
 		status = ds
 	}
 	fmt.Fprintf(w, "status: %s\n", status)
@@ -581,3 +580,18 @@ func LatestReviewNote(dir, slug string) string { return latestNote(dir, slug, tr
 
 // RunStatus returns the status recorded in slug's run.json, or "unknown".
 func RunStatus(stateRoot, slug string) string { return runStatus(stateRoot, slug) }
+
+// DisplayStatus is the status `status <slug>` shows for a run: done for a
+// spec in specs/done/, running/waiting under a held lock, else run.json's
+// status. The bool is false when no rule fired (no run.json, not done).
+func DisplayStatus(homeDir, stateRoot, slug string) (string, bool) {
+	var st *runState
+	if data, err := os.ReadFile(filepath.Join(stateRoot, slug, "run.json")); err == nil {
+		var s runState
+		if json.Unmarshal(data, &s) == nil {
+			st = &s
+		}
+	}
+	_, inDone := home.FindFold(home.DoneDir(homeDir), slug+".md")
+	return displayStatus(stateRoot, slug, st, inDone)
+}

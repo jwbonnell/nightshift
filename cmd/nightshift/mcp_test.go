@@ -16,6 +16,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/jwbonnell/nightshift/internal/home"
+	"github.com/jwbonnell/nightshift/internal/lock"
 	"github.com/jwbonnell/nightshift/internal/runner"
 )
 
@@ -803,5 +804,76 @@ func TestMCPCapHeadTail(t *testing.T) {
 	}
 	if in[dropped-1] != '\n' || in[dropped:] != body {
 		t.Errorf("tail must start on a line boundary with exact N")
+	}
+}
+
+func TestShowRunNextMatchesStatus(t *testing.T) {
+	h := mcpFixtureHome(t)
+	spec := func(dir, slug string) {
+		body := "---\ntype: spec\ncreated: 2026-01-02T03:04:05Z\nrepo: ~/dev/x\nverify: make test\n---\n\n# " + slug + "\n"
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, slug+".md"), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runJSON := func(slug, status string) {
+		rd := filepath.Join(home.RunsDir(h), slug)
+		if err := os.MkdirAll(rd, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		rj := fmt.Sprintf(`{"slug":%q,"status":%q,"repo":"~/dev/x","branch":"spec/%s"}`, slug, status, slug)
+		if err := os.WriteFile(filepath.Join(rd, "run.json"), []byte(rj), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	spec(home.DoneDir(h), "nx-done")
+	runJSON("nx-done", "complete")
+	spec(home.ReadyDir(h), "nx-ready")
+	runJSON("nx-ready", "complete")
+	spec(home.ReadyDir(h), "nx-blocked")
+	runJSON("nx-blocked", "blocked")
+	spec(home.ReadyDir(h), "nx-running")
+	runJSON("nx-running", "running")
+	l, err := lock.TryAcquire(home.SpecLockPath(h, "nx-running"), "nx-running")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Release() })
+
+	cs := newMCPTestClient(t, h)
+	for _, c := range []struct {
+		slug  string
+		empty bool
+	}{{"nx-done", true}, {"nx-ready", false}, {"nx-blocked", false}, {"nx-running", false}} {
+		show, isErr := mcpCall(t, cs, "show_run", map[string]any{"slug": c.slug})
+		if isErr {
+			t.Fatalf("%s: show_run error: %s", c.slug, show)
+		}
+		_, after, ok := strings.Cut(show, "## next\n")
+		if !ok {
+			t.Fatalf("%s: no next section", c.slug)
+		}
+		got, _, _ := strings.Cut(after, "\n\n")
+		if got == "(none)" {
+			got = ""
+		}
+		st, isErr := mcpCall(t, cs, "status", map[string]any{"slug": c.slug})
+		if isErr {
+			t.Fatalf("%s: status error: %s", c.slug, st)
+		}
+		want := ""
+		for _, line := range strings.Split(st, "\n") {
+			if v, ok := strings.CutPrefix(line, "next: "); ok {
+				want = v
+			}
+		}
+		if got != want {
+			t.Errorf("%s: show_run next %q != status next %q", c.slug, got, want)
+		}
+		if (got == "") != c.empty {
+			t.Errorf("%s: next %q, want empty=%v", c.slug, got, c.empty)
+		}
 	}
 }

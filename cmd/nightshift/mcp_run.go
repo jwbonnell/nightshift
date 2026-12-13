@@ -88,8 +88,8 @@ func mcpShowRun(ctx context.Context, env *mcpEnv, in mcpShowRunIn) (string, erro
 	var sb strings.Builder
 	mcpSection(&sb, "run.json", scaffold(filepath.Join(stateRoot, in.Slug, "run.json")), mcpCapHead)
 	next := ""
-	if _, err := os.Stat(filepath.Join(stateRoot, in.Slug, "run.json")); err == nil {
-		next = runner.NextStep(env.home, stateRoot, in.Slug, runner.Status(runner.RunStatus(stateRoot, in.Slug)))
+	if ds, ok := runner.DisplayStatus(env.home, stateRoot, in.Slug); ok {
+		next = runner.NextStep(env.home, stateRoot, in.Slug, runner.Status(ds))
 	}
 	mcpSection(&sb, "next", next, mcpCapHead)
 	mcpSection(&sb, "PROGRESS.md", scaffold(filepath.Join(clone, "PROGRESS.md")), mcpCapTail)
