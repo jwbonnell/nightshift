@@ -8,10 +8,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/jwbonnell/nightshift/internal/home"
+	"github.com/jwbonnell/nightshift/internal/runner"
 )
 
 func newMCPTestClient(t *testing.T, h string) *mcp.ClientSession {
@@ -453,5 +455,110 @@ func TestMCPWriteDraft(t *testing.T) {
 	b, _ := os.ReadFile(filepath.Join(home.LogsDir(h), "mcp.log"))
 	if strings.Contains(string(b), "# x") || !strings.Contains(string(b), `"sha256"`) {
 		t.Fatalf("audit log: %s", b)
+	}
+}
+
+type mcpRecVerifier struct {
+	calls int
+	block bool
+	saw   chan struct{}
+}
+
+func (v *mcpRecVerifier) Verify(ctx context.Context, dir string, egress []string, image, cmd string) (string, error) {
+	v.calls++
+	if v.block {
+		<-ctx.Done()
+		close(v.saw)
+		return "", ctx.Err()
+	}
+	return "", nil
+}
+
+func withMCPVerifier(t *testing.T, v runner.BaseVerifier) {
+	t.Helper()
+	old := newBaseVerifier
+	newBaseVerifier = func(bin string) runner.BaseVerifier { return v }
+	t.Cleanup(func() { newBaseVerifier = old })
+}
+
+func TestMCPLint(t *testing.T) {
+	h := t.TempDir()
+	t.Setenv("NIGHTSHIFT_HOME", h)
+	repo := newTestSourceRepo(t)
+	v := &mcpRecVerifier{}
+	withMCPVerifier(t, v)
+	writeFullDraftSpec(t, h, "good", repo, false)
+	writeFullDraftSpec(t, h, "bad", repo, true)
+	cs := newMCPTestClient(t, h)
+
+	out, isErr := mcpCall(t, cs, "lint", map[string]any{"slug": "good"})
+	if isErr || !strings.HasSuffix(out, "lint: pass\n") {
+		t.Fatalf("good: isErr=%v out=%q", isErr, out)
+	}
+	if v.calls != 1 {
+		t.Fatalf("verifier calls = %d, want 1", v.calls)
+	}
+	out, isErr = mcpCall(t, cs, "lint", map[string]any{"slug": "good", "no_verify": true})
+	if isErr || v.calls != 1 {
+		t.Fatalf("no_verify: isErr=%v calls=%d out=%q", isErr, v.calls, out)
+	}
+	out, isErr = mcpCall(t, cs, "lint", map[string]any{"slug": "bad"})
+	if isErr || !strings.Contains(out, "FAIL") || !strings.Contains(out, "lint: 1 failing check(s)") {
+		t.Fatalf("bad: isErr=%v out=%q", isErr, out)
+	}
+}
+
+func TestMCPLintCancel(t *testing.T) {
+	h := t.TempDir()
+	t.Setenv("NIGHTSHIFT_HOME", h)
+	repo := newTestSourceRepo(t)
+	v := &mcpRecVerifier{block: true, saw: make(chan struct{})}
+	withMCPVerifier(t, v)
+	writeFullDraftSpec(t, h, "good", repo, false)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		mcpLint(ctx, &mcpEnv{home: h, profile: mcpProfile, stderr: os.Stderr}, mcpLintIn{Slug: "good"})
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("lint did not stop after cancel")
+	}
+	select {
+	case <-v.saw:
+	default:
+		t.Fatal("verifier never saw cancellation")
+	}
+}
+
+func TestMCPReady(t *testing.T) {
+	h := t.TempDir()
+	t.Setenv("NIGHTSHIFT_HOME", h)
+	repo := newTestSourceRepo(t)
+	withMCPVerifier(t, &mcpRecVerifier{})
+	writeFullDraftSpec(t, h, "good", repo, false)
+	writeFullDraftSpec(t, h, "bad", repo, true)
+	cs := newMCPTestClient(t, h)
+
+	out, isErr := mcpCall(t, cs, "ready", map[string]any{"slug": "bad"})
+	if !isErr || !strings.Contains(out, "not moved: bad failed lint") {
+		t.Fatalf("bad: isErr=%v out=%q", isErr, out)
+	}
+	if _, err := os.Stat(filepath.Join(home.DraftDir(h), "bad.md")); err != nil {
+		t.Fatalf("bad draft gone: %v", err)
+	}
+	out, isErr = mcpCall(t, cs, "ready", map[string]any{"slug": "good"})
+	if isErr {
+		t.Fatalf("good: %q", out)
+	}
+	if _, err := os.Stat(filepath.Join(home.ReadyDir(h), "good.md")); err != nil {
+		t.Fatalf("not moved: %v (%q)", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(home.DraftDir(h), "good.md")); err == nil {
+		t.Fatal("draft still present")
 	}
 }

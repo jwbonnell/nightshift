@@ -121,6 +121,23 @@ var mcpTools = []mcpTool{
 		Mutates:     true,
 		bind:        typedTool(mcpWriteDraft),
 	},
+	{
+		Name:        "lint",
+		Description: "Lint a draft or ready spec (runs the checks, including verify on the base in a sandbox unless no_verify). A failing lint is a normal result, not an error.",
+		Profiles:    []string{mcpProfile},
+		CLI:         "lint",
+		Flags:       map[string]string{"no_verify": "no-verify"},
+		bind:        typedTool(mcpLint),
+	},
+	{
+		Name:        "ready",
+		Description: "Move a draft to specs/ready/ after linting it (mutates: moves the spec file; always lints, no way to skip).",
+		Profiles:    []string{mcpProfile},
+		Mutates:     true,
+		CLI:         "ready",
+		Flags:       map[string]string{"no_verify": "no-verify"},
+		bind:        typedTool(mcpReady),
+	},
 }
 
 // mcpExcluded names the subcommands deliberately not offered as tools.
