@@ -665,6 +665,20 @@ func TestMCPWriteDraft(t *testing.T) {
 	if !isErr || out != "content must start with spec frontmatter (type: spec)" {
 		t.Fatalf("unclosed: %q %v", out, isErr)
 	}
+	refused := []string{" ---\ntype: spec\n---\n", "---\ntype: spec\n----\n", "---\ntype: spec\n  ---\n"}
+	for i, c := range refused {
+		slug := fmt.Sprintf("refuse-%d", i)
+		out, isErr := mcpCall(t, cs, "write_draft", map[string]any{"slug": slug, "content": c})
+		if !isErr || out != "content must start with spec frontmatter (type: spec)" {
+			t.Fatalf("refuse %d: %q %v", i, out, isErr)
+		}
+		if _, err := os.Stat(filepath.Join(home.DraftDir(h), slug+".md")); err == nil {
+			t.Fatalf("refused draft %s written", slug)
+		}
+	}
+	if out, isErr := mcpCall(t, cs, "write_draft", map[string]any{"slug": "crlf-a", "content": "---\r\ntype: spec\r\n---\r\n"}); isErr {
+		t.Fatalf("crlf: %q", out)
+	}
 	for i, c := range []string{"---\ntype: \"spec\"\n---\n", "---\ntype: 'spec'\n---\n"} {
 		slug := fmt.Sprintf("quoted-%d", i)
 		if out, isErr := mcpCall(t, cs, "write_draft", map[string]any{"slug": slug, "content": c}); isErr {

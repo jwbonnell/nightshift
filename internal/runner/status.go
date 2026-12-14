@@ -504,7 +504,7 @@ func PrintStatusDetail(w io.Writer, homeDir, stateRoot, slug string) error {
 	fmt.Fprintf(w, "iterations: %d\n", st.Iterations)
 	fmt.Fprintf(w, "commits: %d\n", st.Commits)
 	status := st.Status
-	if ds, ok := DisplayStatus(homeDir, stateRoot, slug); ok {
+	if ds, ok := displayStatusFor(homeDir, stateRoot, slug, &st); ok {
 		status = ds
 	}
 	fmt.Fprintf(w, "status: %s\n", status)
@@ -592,6 +592,10 @@ func DisplayStatus(homeDir, stateRoot, slug string) (string, bool) {
 			st = &s
 		}
 	}
+	return displayStatusFor(homeDir, stateRoot, slug, st)
+}
+
+func displayStatusFor(homeDir, stateRoot, slug string, st *runState) (string, bool) {
 	_, inDone := home.FindFold(home.DoneDir(homeDir), slug+".md")
 	return displayStatus(stateRoot, slug, st, inDone)
 }

@@ -78,13 +78,13 @@ func mcpWrapUntrusted(s string) string {
 	return sb.String()
 }
 
-func mcpSection(sb *strings.Builder, title, body string, capf func(string) string, untrusted ...bool) {
+func mcpSection(sb *strings.Builder, title, body string, capf func(string) string, untrusted bool) {
 	if strings.TrimSpace(body) == "" {
 		fmt.Fprintf(sb, "## %s\n(none)\n\n", title)
 		return
 	}
 	body = capf(body)
-	if len(untrusted) > 0 && untrusted[0] {
+	if untrusted {
 		sb.WriteString("## " + title + "\n" + mcpWrapUntrusted(body) + "\n")
 		return
 	}
@@ -117,12 +117,12 @@ func mcpShowRun(ctx context.Context, env *mcpEnv, in mcpShowRunIn) (string, erro
 	results := home.ResultsDir(env.home)
 
 	var sb strings.Builder
-	mcpSection(&sb, "run.json", scaffold(filepath.Join(stateRoot, in.Slug, "run.json")), mcpCapHead)
+	mcpSection(&sb, "run.json", scaffold(filepath.Join(stateRoot, in.Slug, "run.json")), mcpCapHead, false)
 	next := ""
 	if ds, ok := runner.DisplayStatus(env.home, stateRoot, in.Slug); ok {
 		next = runner.NextStep(env.home, stateRoot, in.Slug, runner.Status(ds))
 	}
-	mcpSection(&sb, "next", next, mcpCapHead)
+	mcpSection(&sb, "next", next, mcpCapHead, false)
 	mcpSection(&sb, "PROGRESS.md", scaffold(filepath.Join(clone, "PROGRESS.md")), mcpCapTail, true)
 	mcpSection(&sb, "QUESTION.md", scaffold(filepath.Join(clone, "QUESTION.md")), mcpCapHead, true)
 	mcpSection(&sb, "result note", note(runner.LatestResultNote(results, in.Slug)), mcpCapHead, true)

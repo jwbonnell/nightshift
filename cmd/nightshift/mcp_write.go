@@ -17,24 +17,20 @@ type mcpWriteDraftIn struct {
 }
 
 // hasSpecFrontmatter reports whether content opens with a closed --- block
-// whose type is spec (quotes allowed).
+// whose type is spec (quotes allowed), using home.ParseFrontmatter's fence rule.
 func hasSpecFrontmatter(content string) bool {
 	norm := strings.ReplaceAll(content, "\r\n", "\n")
-	lines := strings.Split(norm, "\n")
-	if strings.TrimSpace(lines[0]) != "---" {
+	if !strings.HasPrefix(norm, "---\n") {
 		return false
 	}
-	closed := false
-	for _, l := range lines[1:] {
-		if strings.TrimSpace(l) == "---" {
-			closed = true
-			break
-		}
-	}
-	if !closed {
+	rest := norm[4:]
+	end := strings.Index(rest, "\n---")
+	if end < 0 {
 		return false
 	}
-	norm = "---\n" + strings.Join(lines[1:], "\n")
+	if after := rest[end+4:]; after != "" && after[0] != '\n' {
+		return false
+	}
 	return home.Unquote(strings.TrimSpace(home.ParseFrontmatter([]byte(norm))["type"])) == "spec"
 }
 
