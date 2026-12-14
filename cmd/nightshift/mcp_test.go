@@ -167,6 +167,12 @@ func TestMCPStdoutGuard(t *testing.T) {
 	outR, outW, _ := os.Pipe()
 	errR, errW, _ := os.Pipe()
 	os.Stdout, os.Stderr = outW, errW
+	inR, inW, _ := os.Pipe()
+	t.Cleanup(func() {
+		for _, f := range []*os.File{outR, outW, errR, errW, inR, inW} {
+			f.Close()
+		}
+	})
 	tw := guardStdout()
 	if tw != outW || os.Stdout != errW {
 		t.Fatal("guardStdout did not swap stdout and stderr as expected")
@@ -177,7 +183,6 @@ func TestMCPStdoutGuard(t *testing.T) {
 		fmt.Println("STRAY")
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "stray-ok"}}}, nil, nil
 	})
-	inR, inW, _ := os.Pipe()
 	ctx := context.Background()
 	ss, err := srv.Connect(ctx, &mcp.IOTransport{Reader: inR, Writer: tw}, nil)
 	if err != nil {
@@ -190,6 +195,7 @@ func TestMCPStdoutGuard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { cs.Close(); ss.Close() })
 	out, isErr := mcpCall(t, cs, "stray", nil)
 	if isErr || out != "stray-ok" {
 		t.Fatalf("stray: %q %v", out, isErr)
@@ -200,13 +206,20 @@ func TestMCPStdoutGuard(t *testing.T) {
 	if !strings.Contains(got, "stray-ok") || strings.Contains(got, "STRAY") {
 		t.Fatalf("transport bytes = %q", got)
 	}
-	buf := make([]byte, 64)
-	n, _ := errR.Read(buf)
-	if !strings.Contains(string(buf[:n]), "STRAY") {
-		t.Fatalf("stderr stand-in = %q, want STRAY", buf[:n])
+	strayCh := make(chan string, 1)
+	go func() {
+		buf := make([]byte, 64)
+		n, _ := errR.Read(buf)
+		strayCh <- string(buf[:n])
+	}()
+	select {
+	case got := <-strayCh:
+		if !strings.Contains(got, "STRAY") {
+			t.Fatalf("stderr stand-in = %q, want STRAY", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("stderr stand-in never received STRAY")
 	}
-	cs.Close()
-	ss.Close()
 }
 
 func TestMCPExtraArgUsage(t *testing.T) {
@@ -473,14 +486,41 @@ func TestMCPShowRun(t *testing.T) {
 			t.Errorf("want exactly one bare end marker, as last line; got %d in %q", bare, lines)
 		}
 	}
-	if i := strings.Index(out, "[truncated: "); i < 0 || !strings.Contains(out[i:], " bytes omitted from the start]\nprogress line ") {
-		t.Errorf("missing from-the-start marker")
+	{
+		const lineLen = 20 // "progress line %05d\n"
+		cut := (len(big) - mcpSectionCap + lineLen - 1) / lineLen * lineLen
+		kept := big[cut:]
+		n := len(big) - len(kept)
+		want := "## PROGRESS.md\n" + mcpUntrustedBegin + "\n" + fmt.Sprintf("[truncated: %d bytes omitted from the start]\n", n) + kept
+		if !strings.Contains(out, want) {
+			t.Errorf("exact truncation marker/tail missing (n=%d)", n)
+		}
 	}
 	if strings.Contains(out, "TOPSECRET") {
 		t.Fatal("symlinked QUESTION.md was followed")
 	}
 	if !strings.Contains(out, "## QUESTION.md\n(none)") {
 		t.Errorf("symlinked QUESTION.md should show (none)")
+	}
+
+	// A real QUESTION.md is shown wrapped.
+	if err := os.Remove(filepath.Join(clone, "QUESTION.md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(clone, "QUESTION.md"), []byte("QBODY\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out3, isErr3 := mcpCall(t, cs, "show_run", map[string]any{"slug": "run-a"})
+	if isErr3 {
+		t.Fatal(out3)
+	}
+	if !strings.Contains(out3, "## QUESTION.md\n"+mcpUntrustedBegin+"\n") || !strings.Contains(out3, "QBODY") {
+		t.Errorf("QUESTION.md not wrapped:\n%.600s", out3)
+	}
+	for _, title := range []string{"PROGRESS.md", "QUESTION.md", "result note", "review note"} {
+		if !strings.Contains(out3, "## "+title+"\n"+mcpUntrustedBegin+"\n") {
+			t.Errorf("%s not wrapped", title)
+		}
 	}
 
 	// A run with no files shows (none) everywhere it can.
@@ -645,23 +685,48 @@ func TestMCPWriteDraft(t *testing.T) {
 }
 
 type mcpRecVerifier struct {
-	calls   int
-	block   bool
-	saw     chan struct{}
-	started chan struct{}
+	mu       sync.Mutex
+	calls    int
+	block    bool
+	saw      chan struct{}
+	started  chan struct{}
+	startOne sync.Once
+	sawOne   sync.Once
+}
+
+func (v *mcpRecVerifier) n() int {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.calls
 }
 
 func (v *mcpRecVerifier) Verify(ctx context.Context, dir string, egress []string, image, cmd string) (string, error) {
+	v.mu.Lock()
 	v.calls++
+	v.mu.Unlock()
 	if v.started != nil {
-		close(v.started)
+		v.startOne.Do(func() { close(v.started) })
 	}
 	if v.block {
 		<-ctx.Done()
-		close(v.saw)
+		if v.saw != nil {
+			v.sawOne.Do(func() { close(v.saw) })
+		}
 		return "", ctx.Err()
 	}
 	return "", nil
+}
+
+func TestMCPRecVerifierRepeat(t *testing.T) {
+	v := &mcpRecVerifier{started: make(chan struct{})}
+	for i := 0; i < 2; i++ {
+		if _, err := v.Verify(context.Background(), "", nil, "", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if v.n() != 2 {
+		t.Fatalf("calls = %d, want 2", v.n())
+	}
 }
 
 func withMCPVerifier(t *testing.T, v runner.BaseVerifier) {
@@ -685,12 +750,12 @@ func TestMCPLint(t *testing.T) {
 	if isErr || !strings.HasSuffix(out, "lint: pass\n") {
 		t.Fatalf("good: isErr=%v out=%q", isErr, out)
 	}
-	if v.calls != 1 {
-		t.Fatalf("verifier calls = %d, want 1", v.calls)
+	if v.n() != 1 {
+		t.Fatalf("verifier calls = %d, want 1", v.n())
 	}
 	out, isErr = mcpCall(t, cs, "lint", map[string]any{"slug": "good", "no_verify": true})
-	if isErr || v.calls != 1 {
-		t.Fatalf("no_verify: isErr=%v calls=%d out=%q", isErr, v.calls, out)
+	if isErr || v.n() != 1 {
+		t.Fatalf("no_verify: isErr=%v calls=%d out=%q", isErr, v.n(), out)
 	}
 	out, isErr = mcpCall(t, cs, "lint", map[string]any{"slug": "bad"})
 	if isErr || !strings.Contains(out, "FAIL") || !strings.Contains(out, "lint: 1 failing check(s)") {
@@ -736,7 +801,15 @@ func TestMCPLintCancel(t *testing.T) {
 		cs := newMCPTestClient(t, h)
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
-		go cs.CallTool(ctx, &mcp.CallToolParams{Name: "lint", Arguments: map[string]any{"slug": "good"}})
+		type callRes struct {
+			res *mcp.CallToolResult
+			err error
+		}
+		callCh := make(chan callRes, 1)
+		go func() {
+			res, err := cs.CallTool(ctx, &mcp.CallToolParams{Name: "lint", Arguments: map[string]any{"slug": "good"}})
+			callCh <- callRes{res, err}
+		}()
 		select {
 		case <-v.started:
 		case <-time.After(5 * time.Second):
@@ -747,6 +820,14 @@ func TestMCPLintCancel(t *testing.T) {
 		case <-v.saw:
 		case <-time.After(5 * time.Second):
 			t.Fatal("verifier did not see the client cancel")
+		}
+		select {
+		case r := <-callCh:
+			if r.err == nil && (r.res == nil || !r.res.IsError) {
+				t.Fatalf("cancelled call succeeded: %+v", r.res)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("cancelled CallTool never returned")
 		}
 	})
 }
@@ -898,7 +979,9 @@ func TestMCPAuditLogNoFollow(t *testing.T) {
 		t.Fatal(err)
 	}
 	cs2 := newMCPTestClient(t, h2)
-	mcpCall(t, cs2, "guide", map[string]any{})
+	if out, isErr := mcpCall(t, cs2, "guide", map[string]any{}); isErr {
+		t.Fatalf("guide: %q", out)
+	}
 	if st, err := os.Stat(lp); err != nil || st.Mode().Perm() != 0o600 {
 		t.Fatalf("mode = %v %v", st, err)
 	}
