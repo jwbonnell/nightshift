@@ -26,6 +26,7 @@ When a spec fixes one, remove it.
 | nightshift-no-background | The iteration and planning prompts say the session is one-shot: no background jobs, no scheduled wake-ups, no ending the turn waiting; checks run in the foreground |
 | nightshift-mcp | `nightshift mcp` stdio server for Claude Desktop (read tools, `write_draft`, `lint`, `ready`, `plan`), `nightshift guide`, a `next:` line in `status <slug>`, a tool registry with profiles, and an audit log |
 | nightshift-mcp-fixes | MCP `logs`/PROGRESS.md keep the newest text on UTF-8 boundaries, `show_run` next equals `status` next, untrusted-output markers plus guide Safety section, `plan` uses an absolute path and home without a context, audit log no-follow 0600, closed frontmatter check, stronger tests, a `planned` history entry names the plan agent |
+| nightshift-mcp-hardening | MCP untrusted markers can't be faked (marker lines in the body get a "> " prefix), every logs result is wrapped (runner.log carries agent text), QUESTION.md wrapping and exact truncation tested, stdout-guard/lint-cancel tests can't hang, mcpSection bool, PrintStatusDetail parses run.json once, hasSpecFrontmatter matches ParseFrontmatter |
 
 ## Runner gaps (worth a spec)
 
@@ -122,6 +123,7 @@ When a spec fixes one, remove it.
 - The `write_draft` check-then-rename race (single-user for now).
 - An fd-level stdout guard (`dup` fd 1 for the transport, `dup2(2, 1)`).
 - Auditing schema-rejected calls through SDK middleware.
+- Refuse a symlinked `<Home>/logs` and a hard-linked `mcp.log` (`Lstat` the dir; after open, `Fstat` and require a regular file with `Nlink == 1`). Only matters if another local process is hostile.
 
 ## Skills
 
