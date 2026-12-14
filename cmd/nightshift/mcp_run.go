@@ -59,11 +59,23 @@ const (
 )
 
 // mcpWrapUntrusted brackets text the sandboxed agent wrote or influenced.
+// Body lines that look like a marker get a "> " prefix so only the wrapper's
+// own first and last lines equal the markers.
 func mcpWrapUntrusted(s string) string {
 	if !strings.HasSuffix(s, "\n") {
 		s += "\n"
 	}
-	return mcpUntrustedBegin + "\n" + s + mcpUntrustedEnd + "\n"
+	var sb strings.Builder
+	sb.WriteString(mcpUntrustedBegin + "\n")
+	for _, line := range strings.SplitAfter(s, "\n") {
+		t := strings.TrimSpace(line)
+		if strings.HasPrefix(t, "--- begin untrusted agent output") || strings.HasPrefix(t, "--- end untrusted agent output") {
+			sb.WriteString("> ")
+		}
+		sb.WriteString(line)
+	}
+	sb.WriteString(mcpUntrustedEnd + "\n")
+	return sb.String()
 }
 
 func mcpSection(sb *strings.Builder, title, body string, capf func(string) string, untrusted ...bool) {
@@ -160,9 +172,5 @@ func mcpLogs(ctx context.Context, env *mcpEnv, in mcpLogsIn) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	out := mcpCapTail(buf.String())
-	if in.Agent || in.Verify > 0 {
-		out = mcpWrapUntrusted(out)
-	}
-	return out, nil
+	return mcpWrapUntrusted(mcpCapTail(buf.String())), nil
 }
